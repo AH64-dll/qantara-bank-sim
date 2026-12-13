@@ -16,6 +16,10 @@ if [[ -z "${JAVA_HOME:-}" ]]; then
     done
 fi
 if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+unset BANK_FIXTURE_SCHEMA
+case "$ticket" in
+    F1|F2|F3) export BANK_FIXTURE_SCHEMA="$ticket" ;;
+esac
 umask 077
 export EVIDENCE="evidence/$ticket/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$EVIDENCE"

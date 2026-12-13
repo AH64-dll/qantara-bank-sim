@@ -40,3 +40,5 @@ EG01 and EG07 refer to the [control register](EGYPT.md). F0 and F1 use API v1, O
 ### Reproduce a reviewed commit
 
 Run `acceptance/verify-export F0` or `acceptance/verify-export F1` to verify a clean archive of the current local commit even while unrelated work is in progress. The runner copies evidence back to the original checkout. It excludes all uncommitted changes. Local restore accepts only an unchanged workspace, imports into a separate staging database and checks the migration chain there. On promotion, PostgreSQL retains the prior empty database as `bank_before_restore` until that project is destroyed.
+
+Disposable F1, F2 and F3 fixtures use the migrations through 009, 019 and 029 respectively. This retains the predecessor fixtures that predate account and instruction foreign keys. Regular local creation and D1 integration use the full migration chain. Backups without the initial registry migration are refused.

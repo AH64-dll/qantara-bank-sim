@@ -15,4 +15,11 @@ with tempfile.TemporaryDirectory() as work:
         if not result.returncode or expected not in result.stderr or result.stdout:
             raise SystemExit("Invalid migrations were emitted")
         extra.unlink()
-print("Migration naming and duplicate version checks passed")
+    (folder / "012_ledger.sql").write_text("SELECT 'ledger';")
+    (folder / "020_actor.sql").write_text("SELECT 'actor';")
+    (folder / "039_links.sql").write_text("SELECT 'links';")
+    for args, expected in [(["F1"],1), (["F2"],2), (["F3"],3), ([],4)]:
+        compiled = subprocess.check_output(["python3",runner,*args], cwd=work, text=True)
+        if compiled.count("INSERT INTO sources VALUES") != expected:
+            raise SystemExit(f"Unexpected migration range for {args}")
+print("Ticket-specific migration range checks passed")

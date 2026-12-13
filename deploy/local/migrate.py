@@ -17,6 +17,12 @@ def migrations():
         yield version, path.name, path.read_bytes()
 
 items = list(migrations())
+# Isolated acceptance fixtures can use the schema that preceded real D1 targets.
+if len(sys.argv) > 1:
+    if len(sys.argv) != 2 or sys.argv[1] not in ("F1", "F2", "F3"):
+        sys.exit("Unknown acceptance schema")
+    ceiling = {"F1": 9, "F2": 19, "F3": 29}[sys.argv[1]]
+    items = [item for item in items if item[0] <= ceiling]
 print("""BEGIN;
 SELECT pg_advisory_xact_lock(603771);
 CREATE TABLE IF NOT EXISTS public.bank_migrations (
@@ -32,6 +38,13 @@ BEGIN
     IF EXISTS (SELECT version, name, digest FROM public.bank_migrations
                EXCEPT SELECT * FROM sources) THEN
         RAISE EXCEPTION 'Missing or modified applied migration';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM sources s
+        WHERE s.version < (SELECT max(version) FROM public.bank_migrations)
+          AND NOT EXISTS (SELECT 1 FROM public.bank_migrations m WHERE m.version=s.version)
+    ) THEN
+        RAISE EXCEPTION 'Out-of-order migration';
     END IF;
 END $$;""")
 for version, name, data in items:

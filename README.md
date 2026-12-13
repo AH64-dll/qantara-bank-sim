@@ -17,3 +17,26 @@ F0 checks the Gradle 8.14.3 wrapper, OpenAPI 3.1 document, protobuf command roun
 Run `python3 contracts/generate.py` after reviewing schema changes. Review generated source changes, then run `python3 contracts/generate.py --check`. The SHA-256 pins in `contracts/v1.lock.json` freeze both source definitions. Changes require explicit compatibility review, regenerated bindings and a coexistence plan for breaking revisions. To recover, restore the prior definitions, pins and generator together, regenerate and repeat F0.
 
 The sample decoders are interoperability probes for synthetic fixtures. Authorization, eligibility and posting rules belong in the server. The CI workflow is configured locally and requires a separate hosted run.
+
+## Try the simulation components
+
+Run the deterministic two-branch payroll generator with the bundled inputs. It emits synthetic commands without sending them to the bank.
+
+```sh
+go run ./simulation/generator/cmd/bankgen generate \
+    -manifest contracts/examples/manifest.json -opening contracts/examples/opening.json
+./verify F4
+```
+
+The [generator guide](simulation/generator/README.md) covers pausing and resuming. For the Arabic and English mock workspaces, use the shared design app.
+
+```sh
+(cd clients/shared && npm ci --ignore-scripts && npm run dev)
+```
+
+Open the local URL printed by Vite and use Alt+L to switch languages. These screens use fixtures. To check the mock journeys, provision the pinned browser once and run the suite.
+
+```sh
+(cd clients/shared && ./node_modules/.bin/playwright install chromium)
+./verify F5
+```

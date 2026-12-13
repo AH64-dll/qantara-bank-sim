@@ -35,7 +35,12 @@ fi
 stack() { "${compose[@]}" -f deploy/local/compose.yaml -p "$project" "$@"; }
 db() { stack exec -T db "$@"; }
 sql() { db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d bank "$@"; }
-migrate() { python3 deploy/local/migrate.py | db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d "${1:-bank}"; }
+schema_args=()
+if [[ -n "${BANK_FIXTURE_SCHEMA:-}" ]]; then
+    [[ "$name" =~ ^(qa[a-f0-9]{10}[ab]|test[a-f0-9]{12})$ ]] || { echo "Fixture schema requires a disposable acceptance project" >&2; exit 2; }
+    schema_args=("$BANK_FIXTURE_SCHEMA")
+fi
+migrate() { python3 deploy/local/migrate.py "${schema_args[@]}" | db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d "${1:-bank}"; }
 # Only an unchanged, freshly provisioned local project may receive a backup.
 baseline() {
     db pg_dump -U bank_owner -d bank --no-owner --no-privileges </dev/null |
@@ -74,6 +79,8 @@ case "$action" in
         db createdb -U bank_owner -T template0 "$staging" </dev/null
         trap 'db dropdb -U bank_owner --if-exists "$staging" </dev/null' EXIT
         db pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U bank_owner -d "$staging"
+        db psql -X -v ON_ERROR_STOP=1 -U bank_owner -d "$staging" -qAt -c             "SELECT 1 FROM public.bank_migrations WHERE version=1" </dev/null | grep -Fxq 1 ||
+            { echo 'Restore requires the initial migration' >&2; exit 1; }
         migrate "$staging"
         fresh
         # Refuse any active database sessions. Both renames commit together.

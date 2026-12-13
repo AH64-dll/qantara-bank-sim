@@ -66,6 +66,8 @@ unchanged=$(fingerprint "$b")
 [[ "$unchanged" = "$second" ]]
 "$bank" "$a" restart
 [[ "$original" == "$(fingerprint "$a")" ]]
+"$bank" "$b" sql -c 'DELETE FROM public.bank_migrations'
+"$bank" "$b" backup >"$EVIDENCE/no-history.dump"
 "$bank" "$b" destroy "egsim_$b"
 "$bank" "$b" create
 [[ "$("$bank" "$b" sql -c 'SELECT count(*) FROM integration.run')" = 0 ]]
@@ -75,6 +77,8 @@ if "$bank" "$b" restore < /dev/null 2>"$EVIDENCE/corrupt.txt"; then exit 1; fi
 grep -q 'pg_restore: error:' "$EVIDENCE/corrupt.txt"
 if "$bank" "$b" restore <"$EVIDENCE/incompatible.dump" 2>"$EVIDENCE/rejected.txt"; then exit 1; fi
 grep -q 'Missing or modified applied migration' "$EVIDENCE/rejected.txt"
+if "$bank" "$b" restore <"$EVIDENCE/no-history.dump" 2>"$EVIDENCE/no-history.txt"; then exit 1; fi
+grep -Fx 'Restore requires the initial migration' "$EVIDENCE/no-history.txt"
 preserved=$(fingerprint "$b")
 [[ "$empty" = "$preserved" ]]
 "$bank" "$b" restore <"$EVIDENCE/a.dump"
