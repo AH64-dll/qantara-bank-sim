@@ -17,6 +17,8 @@ import java.util.UUID;
  */
 public final class PaymentException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     private final PaymentErrorCode code;
     private final UUID correlationId;
     private final List<String> fields;

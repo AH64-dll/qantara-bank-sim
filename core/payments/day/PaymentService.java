@@ -240,7 +240,8 @@ public final class PaymentService {
                     }
 
                     PeriodRecord period = requireOpenPeriod(tx, ctx);
-                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal);
+                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal,
+                            PaymentAuthorization.ACTION_OPENING_CASH);
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
                             PaymentAuthorization.ACTION_OPENING_CASH,
                             PaymentAuthorization.PURPOSE_BRANCH_CASH,
@@ -343,7 +344,8 @@ public final class PaymentService {
                     }
 
                     PeriodRecord period = requireOpenPeriod(tx, ctx);
-                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal);
+                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal,
+                            PaymentAuthorization.ACTION_CASH_DEPOSIT);
                     if (unit.book() != acct.book()) {
                         throw new PaymentException(PaymentErrorCode.BOOK_MISMATCH, ctx.correlationId(), "cashUnitId",
                                 "Cash unit book does not match account book");
@@ -448,7 +450,8 @@ public final class PaymentService {
                     }
 
                     PeriodRecord period = requireOpenPeriod(tx, ctx);
-                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal);
+                    CashUnitView unit = lockOpenCashUnit(tx, ctx, req.cashUnitId(), principal,
+                            PaymentAuthorization.ACTION_CASH_WITHDRAWAL);
                     if (unit.book() != acct.book()) {
                         throw new PaymentException(PaymentErrorCode.BOOK_MISMATCH, ctx.correlationId(), "cashUnitId",
                                 "Cash unit book does not match account book");
@@ -1163,6 +1166,10 @@ public final class PaymentService {
                         return replayTransfer(tx, ctx, existing.get(), creationHash, debit.book() != credit.book());
                     }
 
+                    if (requireApproval && !owner.isCompany()) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "requireApproval", "Mandate-gated transfer approval applies to company-owned accounts");
+                    }
                     boolean needsApproval = requireApproval || (owner.isCompany() && auth.hasActiveMandates(
                             tx, ctx.runId(), owner.partyId(), debit.id(), debit.book(),
                             PaymentAuthorization.ACTION_APPROVE_TRANSFER, ctx.policy(), ctx.asOf()));
@@ -1446,6 +1453,27 @@ public final class PaymentService {
                     if (amount > remainingEligible) {
                         throw new PaymentException(PaymentErrorCode.REVERSAL_EXCEEDED, ctx.correlationId(),
                                 "amount", "Requested reversal exceeds remaining reversible amount");
+                    }
+
+                    try (var ps = tx.prepareStatement("""
+                            SELECT p.amount, p.state FROM ledger.line_detail d
+                            JOIN ledger.reciprocal_pair p ON p.run=d.run AND p.id=d.pair
+                            WHERE d.run=? AND d.journal=? FOR SHARE OF p
+                            """)) {
+                        ps.setObject(1, ctx.runId());
+                        ps.setObject(2, originalJournalId);
+                        try (var rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                if (!"OPEN".equals(rs.getString("state"))) {
+                                    throw new PaymentException(PaymentErrorCode.ILLEGAL_STATE, ctx.correlationId(),
+                                            "originalInstructionId", "Reciprocal pair is already closed");
+                                }
+                                if (amount != rs.getLong("amount")) {
+                                    throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                            "amount", "A reciprocal pair requires full reversal");
+                                }
+                            }
+                        }
                     }
 
                     UUID reversalId = UUID.randomUUID();
@@ -2169,20 +2197,18 @@ public final class PaymentService {
                 }
             }
         }
-        var pairs = new java.util.TreeSet<UUID>();
         List<PostingLine> reversedLines = new ArrayList<>(origLines.size());
         for (OrigLine ol : origLines) {
             if (ol.pairId() != null) {
                 if (ol.amount() != reversalAmount) throw new PaymentException(PaymentErrorCode.INVALID_INPUT,
                         ctx.correlationId(), "amount", "A reciprocal pair requires full reversal");
-                pairs.add(ol.pairId());
             }
             Side flipped = ol.side() == Side.D ? Side.C : Side.D;
             reversedLines.add(new PostingLine(
                     ol.glCode(), ol.book(), ol.branchId(), ol.servicingBranchId(),
                     ol.accountId(), ol.cashUnitId(), flipped, reversalAmount, byLine.getOrDefault(ol.seq(), List.of())));
         }
-        String rule = pairs.isEmpty() ? "J02:v1:REVERSAL" : "J03:v1:REVERSAL";
+        String rule = origLines.stream().noneMatch(line -> line.pairId() != null) ? "J02:v1:REVERSAL" : "J03:v1:REVERSAL";
         String effect = "reversal:" + revInst.id() + ":r" + revRow.revision();
         PostingRequest postReq = new PostingRequest(
                 ctx.runId(), effect, JournalKind.REVERSAL, rule,
@@ -2200,7 +2226,8 @@ public final class PaymentService {
     }
 
     private CashUnitView lockOpenCashUnit(
-            Connection tx, PaymentContext ctx, UUID cashUnitId, ScopedPrincipal principal) throws SQLException {
+            Connection tx, PaymentContext ctx, UUID cashUnitId, ScopedPrincipal principal, String action)
+            throws SQLException {
         CashUnitView unit = repo.findCashUnit(tx, ctx.runId(), cashUnitId, true).orElseThrow(() ->
                 new PaymentException(PaymentErrorCode.NOT_FOUND, ctx.correlationId(),
                         "cashUnitId", "Cash unit not found in run"));
@@ -2213,7 +2240,7 @@ public final class PaymentService {
                     tx, ctx.runId(), unit.custodianActorId(), ctx.correlationId());
             if (!custodianPersonId.equals(principal.personId())) {
                 auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
-                        PaymentAuthorization.ACTION_CASH_WITHDRAWAL,
+                        action,
                         "CASH_UNIT", unit.id(), PaymentAuthorization.PURPOSE_BRANCH_CASH,
                         AccessDenialCode.SCOPE_MISMATCH, "cashUnitId",
                         "Cash unit is assigned to a different custodian");
@@ -2318,7 +2345,8 @@ public final class PaymentService {
                 PaymentAuthorization.PURPOSE_PAYMENT_READ,
                 "INSTRUCTION", inst.id());
 
-        // Check if caller is strictly a recipient owner (not source owner) viewing a posted incoming payment.
+        // Check if caller is strictly a recipient owner (not source owner and not a company/staff operator)
+        // viewing a posted incoming payment.
         boolean ownsSource = auth.isPersonAccountOwner(tx, ctx.runId(), rev.sourceAccountId(),
                 principal.personId(), ctx.asOf());
         if (!ownsSource) {
@@ -2336,21 +2364,25 @@ public final class PaymentService {
                 }
             }
             if (ownedDest != null) {
-                // EG07: Recipients cannot inspect unposted / pending instructions of another party.
-                if (inst.state() != InstructionState.POSTED && inst.state() != InstructionState.PARTIAL) {
-                    auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
-                            PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
-                            "INSTRUCTION", inst.id(), PaymentAuthorization.PURPOSE_PAYMENT_READ,
-                            AccessDenialCode.SCOPE_MISMATCH, "instructionId",
-                            "Recipient cannot view unposted instruction");
+                Set<String> roles = auth.loadActiveRolesForPerson(tx, ctx.runId(), principal.personId(), ctx.asOf());
+                boolean isOnlyCustomerRecipient = roles.contains("INDIVIDUAL_CUSTOMER") && roles.size() == 1;
+                if (isOnlyCustomerRecipient) {
+                    // EG07: Recipients cannot inspect unposted / pending instructions of another party.
+                    if (inst.state() != InstructionState.POSTED && inst.state() != InstructionState.PARTIAL) {
+                        auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
+                                PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
+                                "INSTRUCTION", inst.id(), PaymentAuthorization.PURPOSE_PAYMENT_READ,
+                                AccessDenialCode.SCOPE_MISMATCH, "instructionId",
+                                "Recipient cannot view unposted instruction");
+                    }
+                    AccountInfo destAcct = auth.findAccountById(tx, ctx.runId(), ownedDest).orElseThrow();
+                    String purpose = destAcct.isClosed()
+                            ? PaymentAuthorization.PURPOSE_EXCEPTIONAL_DISCLOSURE
+                            : PaymentAuthorization.PURPOSE_PAYMENT_READ;
+                    auth.requireGrant(tx, ctx, PaymentAuthorization.ACTION_VIEW_INSTRUCTION, purpose,
+                            "ACCOUNT", destAcct.id(), destAcct.branchId(), destAcct.book(), null);
+                    return ownedDest;
                 }
-                AccountInfo destAcct = auth.findAccountById(tx, ctx.runId(), ownedDest).orElseThrow();
-                String purpose = destAcct.isClosed()
-                        ? PaymentAuthorization.PURPOSE_EXCEPTIONAL_DISCLOSURE
-                        : PaymentAuthorization.PURPOSE_PAYMENT_READ;
-                auth.requireGrant(tx, ctx, PaymentAuthorization.ACTION_VIEW_INSTRUCTION, purpose,
-                        "ACCOUNT", destAcct.id(), destAcct.branchId(), destAcct.book(), null);
-                return ownedDest;
             }
         }
 
@@ -2448,23 +2480,25 @@ public final class PaymentService {
 
     private long computeRemainingReversibleAmount(Connection tx, UUID runId, UUID originalJournalId)
             throws SQLException {
+        Book primaryBook = resolvePrimaryBookForJournal(tx, runId, originalJournalId);
         String sql = """
                 SELECT
                     COALESCE((SELECT SUM(l.amount::numeric) FROM ledger.line l
-                              WHERE l.run = ? AND l.journal = ? AND l.side = 'D'
-                              GROUP BY l.book ORDER BY l.book ASC LIMIT 1), 0)
+                              WHERE l.run = ? AND l.journal = ? AND l.book = ? AND l.side = 'D'), 0)
                     -
                     COALESCE((SELECT SUM(l.amount::numeric)
                               FROM ledger.journal j
                               JOIN ledger.line l ON l.run = j.run AND l.journal = j.id
-                              WHERE j.run = ? AND j.original = ? AND j.kind = 'REVERSAL' AND l.side = 'D'
-                              GROUP BY l.book ORDER BY l.book ASC LIMIT 1), 0) AS remaining
+                              WHERE j.run = ? AND j.original = ? AND j.kind = 'REVERSAL'
+                                AND l.book = ? AND l.side = 'D'), 0) AS remaining
                 """;
         try (PreparedStatement ps = tx.prepareStatement(sql)) {
             ps.setObject(1, runId);
             ps.setObject(2, originalJournalId);
-            ps.setObject(3, runId);
-            ps.setObject(4, originalJournalId);
+            ps.setString(3, primaryBook.name());
+            ps.setObject(4, runId);
+            ps.setObject(5, originalJournalId);
+            ps.setString(6, primaryBook.name());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return Math.max(0L, rs.getBigDecimal("remaining").longValueExact());
@@ -2541,6 +2575,7 @@ public final class PaymentService {
     }
 
     private static final class SerializationRetryCarrier extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         final SQLException sqlException;
 
         SerializationRetryCarrier(SQLException sqlException) {
