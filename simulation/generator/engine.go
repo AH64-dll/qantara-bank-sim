@@ -1142,9 +1142,13 @@ func planCommands(
 		return items[i].cmd.EventID < items[j].cmd.EventID
 	})
 
+	// Event IDs use stable planning order. Actor cursors follow final dispatch order.
+	clear(seq)
 	planned := make([]Command, len(items))
 	for i := range items {
 		cmd := items[i].cmd
+		seq[cmd.ActorID]++
+		cmd.ActorSequence = seq[cmd.ActorID]
 		cmd.Ordinal = uint64(i + 1)
 		if !IsValidIdentifier(cmd.RunID) || !IsValidIdentifier(cmd.EventID) ||
 			!IsValidIdentifier(cmd.ActorID) || !IsValidIdentifier(cmd.PrincipalID) ||
@@ -1283,30 +1287,14 @@ func generateScaleWorkload(
 func openingEntriesToLegs(entries []OpeningEntry) []LedgerLeg {
 	var legs []LedgerLeg
 	for _, e := range entries {
-		if e.Side != "" {
-			// Line-mode opening entries are represented as paired balanced legs per book when possible,
-			// or individual normalized metadata legs.
-			amt := e.Piastres
-			if e.Side == "DEBIT" {
-				legs = append(legs, LedgerLeg{
-					Book:         e.Book,
-					Currency:     e.Currency,
-					Branch:       e.Branch,
-					DebitGL:      e.Account,
-					DebitAccount: fmt.Sprintf("gl-%s-%s", e.Account, e.Branch),
-					Piastres:     amt,
-				})
-			} else {
-				legs = append(legs, LedgerLeg{
-					Book:          e.Book,
-					Currency:      e.Currency,
-					Branch:        e.Branch,
-					CreditGL:      e.Account,
-					CreditAccount: fmt.Sprintf("gl-%s-%s", e.Account, e.Branch),
-					Piastres:      amt,
-				})
-			}
+		// Validation proves each group balances and every credit is capital.
+		// Pair each debit with its share of the group's capital, including
+		// split debits or credits, without depending on the input row order.
+		switch e.Side {
+		case "CREDIT":
 			continue
+		case "DEBIT":
+			e.Debit, e.Credit = e.Account, CapitalGLAccount
 		}
 		amt := e.Piastres
 		if amt == "" {

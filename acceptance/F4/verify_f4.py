@@ -514,6 +514,10 @@ def main() -> int:
         add_manifest_case("overflow-actors", lambda m: m["actors"].update({"customers":2**63-1}))
         add_manifest_case("missing-opening-step", lambda m: m.update({"timeline":["deposit", "close"]}))
         add_opening_case("unlisted-opening-debit", [{"book": "CONV", "currency": "EGP", "branch": "B", "debit":"9999", "credit":"3010", "piastres":"500000"}])
+        add_manifest_case("duplicate-approval", lambda m: m.update(timeline=["opening", "submit", "approve", "approve", "close"]))
+        add_manifest_case("duplicate-deposit", lambda m: m.update(timeline=["opening", "deposit", "deposit", "close"]))
+        add_manifest_case("invalid-year-zero", lambda m: m.update(startDate="0000-01-01"))
+        add_manifest_case("invalid-year-rollover", lambda m: m.update(startDate="9999-12-31", stopAfterDays=2))
         add_manifest_case("opening-duplicate-step", lambda m: m.update({"timeline": ["opening", "opening", "close"]}))
 
         # Strict limits

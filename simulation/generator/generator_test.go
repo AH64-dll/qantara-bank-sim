@@ -604,3 +604,51 @@ func TestResumeRejectsRehashedButInconsistentCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestSortedActorCursors(t *testing.T) {
+	m, o := loadF0Fixtures(t)
+	for _, scenario := range []string{ScenarioScaleWorkload, ScenarioTwoBranchPayroll} {
+		input := mutateManifest(t, m, func(obj map[string]any) {
+			obj["scenario"] = scenario
+			obj["timeline"] = []string{"opening", "missedSalary", "submit", "denySelf", "approve", "close"}
+		})
+		run, err := Generate(input, o, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := map[string]uint64{}
+		for _, cmd := range run.Commands {
+			seq[cmd.ActorID]++
+			if cmd.ActorSequence != seq[cmd.ActorID] {
+				t.Fatalf("unordered cursor at %d", cmd.Ordinal)
+			}
+		}
+		for actor, n := range seq {
+			if run.Checkpoint.ActorSequences[actor] != n {
+				t.Fatal("checkpoint cursor mismatch")
+			}
+		}
+	}
+}
+
+func TestLineModeSplitCapital(t *testing.T) {
+	m, _ := loadF0Fixtures(t)
+	opening := []byte(`[
+        {"book":"CONV","currency":"EGP","branch":"B","side":"CREDIT","account":"3010","piastres":"500000"},
+        {"book":"CONV","currency":"EGP","branch":"B","side":"DEBIT","account":"1020","piastres":"200000"},
+        {"book":"CONV","currency":"EGP","branch":"B","side":"DEBIT","account":"1020","piastres":"300000"}]`)
+	input := mutateManifest(t, m, func(obj map[string]any) { obj["openingSha256"] = sha256Hex(opening) })
+	run, err := Generate(input, opening, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legs := run.Commands[0].LedgerLegs
+	if len(legs) != 2 || legs[0].Piastres != "200000" || legs[1].Piastres != "300000" {
+		t.Fatalf("split amounts: %v", legs)
+	}
+	for _, leg := range legs {
+		if leg.DebitGL != "1020" || leg.DebitAccount != "branch-cash-B" || leg.CreditGL != "3010" || leg.CreditAccount != "capital-3010" {
+			t.Fatalf("bad opening leg: %v", leg)
+		}
+	}
+}

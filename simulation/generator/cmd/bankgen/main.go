@@ -78,6 +78,10 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	limits := generator.DefaultLimits()
+	if *maxCommandsCeiling <= 0 || *maxCommandsCeiling > limits.MaxCommandsCeiling {
+		fmt.Fprintln(stderr, "max-commands-ceiling must be positive and within the engine limit")
+		return 2
+	}
 	limits.MaxCommandsCeiling = *maxCommandsCeiling
 	_, _, report, err := generator.Validate(manifestRaw, openingRaw, limits)
 	if err != nil {
@@ -115,6 +119,10 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	limits := generator.DefaultLimits()
+	if *maxCommandsCeiling <= 0 || *maxCommandsCeiling > limits.MaxCommandsCeiling {
+		fmt.Fprintln(stderr, "max-commands-ceiling must be positive and within the engine limit")
+		return 2
+	}
 	limits.MaxCommandsCeiling = *maxCommandsCeiling
 	res, err := generator.Generate(manifestRaw, openingRaw, generator.Options{
 		Limits:        limits,
@@ -164,12 +172,16 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	var cp generator.Checkpoint
 	dec := json.NewDecoder(bytes.NewReader(cpRaw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cp); err != nil {
-		fmt.Fprintf(stderr, "invalid checkpoint JSON: %v\n", err)
+	if err := dec.Decode(&cp); err != nil || dec.Decode(new(any)) != io.EOF {
+		fmt.Fprintln(stderr, "expected exactly one checkpoint JSON object")
 		return 1
 	}
 
 	limits := generator.DefaultLimits()
+	if *maxCommandsCeiling <= 0 || *maxCommandsCeiling > limits.MaxCommandsCeiling {
+		fmt.Fprintln(stderr, "max-commands-ceiling must be positive and within the engine limit")
+		return 2
+	}
 	limits.MaxCommandsCeiling = *maxCommandsCeiling
 	res, err := generator.Resume(manifestRaw, openingRaw, cp, generator.Options{
 		Limits:        limits,

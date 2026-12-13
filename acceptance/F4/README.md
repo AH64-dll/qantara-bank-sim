@@ -16,7 +16,7 @@ Executable verification suite invoked by `./verify F4` from the repository root.
 3. **Independent payroll fixture match**: replays all posted ledger legs from `run1.ndjson` in Python integer piastres and asserts exact equality with `acceptance/fixtures/payroll.json` (`events`, `nonPostingEvents`, `closing`, `cashCountShortageAtBranchB`, and balance-sheet / GL identities).
 4. **Idempotent single capital allocation & EG02**: confirms capital is allocated once in the 2-branch fixture, remains allocated once (`500000` piastres) across 5 branches and 3 days, passes 5,000,000,000 EGP (`500000000000` piastres) for `institutional-capital-v1`, and rejects below-minimum institutional runs.
 5. **Recovery via checkpoint & resume**: pauses at ordinals 1, 3, 4, 6 and multi-hop `0 -> 2 -> 5 -> 7`, resumes to completion, and confirms concatenated NDJSON bytes, `streamDigest`, and `chainDigest` match the uninterrupted run without re-allocating capital. Also rejects tampered and mismatched checkpoints.
-6. **Adversarial rejections (39 cases)**: rejects impossible role counts, unbalanced opening data (including per-book cross-book imbalance and fractional money), funding mismatches, strict limit violations, and policy/version mismatches.
+6. **Adversarial rejections (43 cases)**: rejects impossible role counts, unbalanced opening data (including per-book cross-book imbalance and fractional money), funding mismatches, strict limit violations, and policy/version mismatches.
 7. **EG08 adverse stress scenario**: confirms deterministic generation and checkpoint/resume digest continuity for `adverse-stress-v1`.
 
 ## Usage

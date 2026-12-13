@@ -223,7 +223,7 @@ func validateBusinessDate(s string) error {
 		return fmt.Errorf("expected YYYY-MM-DD, got %q", s)
 	}
 	t, err := time.Parse("2006-01-02", s)
-	if err != nil || t.Format("2006-01-02") != s {
+	if err != nil || t.Year() < 1 || t.Format("2006-01-02") != s {
 		return fmt.Errorf("invalid calendar date %q", s)
 	}
 	return nil
@@ -241,6 +241,10 @@ func validateLimitsAndTopology(m *Manifest, limits Limits) error {
 	}
 	if limits.MaxStopAfterDays > 0 && *m.StopAfterDays > limits.MaxStopAfterDays {
 		return fmt.Errorf("%w: stopAfterDays %d exceeds max %d", ErrLimitExceeded, *m.StopAfterDays, limits.MaxStopAfterDays)
+	}
+	start, err := time.Parse(time.DateOnly, m.StartDate)
+	if err != nil || *m.StopAfterDays > 366*9999 || start.AddDate(0, 0, *m.StopAfterDays-1).Year() > 9999 {
+		return fmt.Errorf("%w: business dates must remain in years 0001 through 9999", ErrInvalidManifest)
 	}
 	if m.MaxCommands == nil || *m.MaxCommands < 1 {
 		return fmt.Errorf("%w: maxCommands must be >= 1", ErrLimitExceeded)
@@ -326,6 +330,9 @@ func validateTimelineAndRoles(m *Manifest) error {
 				return fmt.Errorf("%w: opening step must appear first in timeline", ErrInvalidManifest)
 			}
 		}
+		if hasStep[step] {
+			return fmt.Errorf("%w: duplicate timeline step %q", ErrInvalidManifest, step)
+		}
 		if (step == "denySelf" || step == "approve") && !hasStep["submit"] {
 			return fmt.Errorf("%w: timeline step %q requires a preceding \"submit\" step", ErrInvalidManifest, step)
 		}
@@ -386,6 +393,7 @@ func validateTimelineAndRoles(m *Manifest) error {
 }
 
 type bookCurrencyKey struct {
+	branch   string
 	book     string
 	currency string
 }
@@ -430,7 +438,7 @@ func validateOpeningEntries(m *Manifest, entries []OpeningEntry, expectedFunding
 			return 0, fmt.Errorf("%w: entry %d branch %q not in manifest branches", ErrUnbalancedOpening, i, e.Branch)
 		}
 
-		k := bookCurrencyKey{book: e.Book, currency: e.Currency}
+		k := bookCurrencyKey{book: e.Book, currency: e.Currency, branch: e.Branch}
 		keysSet[k] = true
 
 		isLineMode := e.Side != "" || e.Account != ""
@@ -539,7 +547,7 @@ func validateOpeningEntries(m *Manifest, entries []OpeningEntry, expectedFunding
 		}
 	}
 
-	// Verify debits == credits independently for every (book, currency) group (deterministic order).
+	// Verify debits == credits independently for every (book, currency, branch) group (deterministic order).
 	keys := make([]bookCurrencyKey, 0, len(keysSet))
 	for k := range keysSet {
 		keys = append(keys, k)
@@ -548,13 +556,16 @@ func validateOpeningEntries(m *Manifest, entries []OpeningEntry, expectedFunding
 		if keys[i].book != keys[j].book {
 			return keys[i].book < keys[j].book
 		}
+		if keys[i].currency == keys[j].currency {
+			return keys[i].branch < keys[j].branch
+		}
 		return keys[i].currency < keys[j].currency
 	})
 	for _, k := range keys {
 		if debits[k] != credits[k] || debits[k] <= 0 {
 			return 0, fmt.Errorf(
-				"%w: book %s currency %s debits (%d) != credits (%d)",
-				ErrUnbalancedOpening, k.book, k.currency, debits[k], credits[k],
+				"%w: book %s currency %s branch %s debits (%d) != credits (%d)",
+				ErrUnbalancedOpening, k.book, k.currency, k.branch, debits[k], credits[k],
 			)
 		}
 	}

@@ -69,6 +69,19 @@ func TestBankgenCLIEndToEnd(t *testing.T) {
 		t.Fatalf("CLI digest mismatch: full=%s resume=%s", sFull.StreamDigest, sResume.StreamDigest)
 	}
 
+	raw, err := os.ReadFile(cpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cpPath, append(raw, []byte("{}")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if run([]string{"resume", "-manifest", manifestPath, "-opening", openingPath, "-checkpoint", cpPath}, &out, &errBuf) == 0 {
+		t.Fatal("accepted trailing JSON in checkpoint")
+	}
+	if run([]string{"validate", "-manifest", manifestPath, "-opening", openingPath, "-max-commands-ceiling", "0"}, &out, &errBuf) != 2 {
+		t.Fatal("invalid ceiling was ignored")
+	}
 	// 5. inspect-actors
 	out.Reset()
 	errBuf.Reset()
