@@ -79,6 +79,23 @@ final class TemplateGovernanceJdbcTest {
             assertEquals(AccountErrorCode.REVIEW_MISSING, missingReviewEx.code());
             conn.rollback();
 
+            // Direct SQL must not bypass the same independent review requirement.
+            for (String sql : List.of(
+                    """
+                    INSERT INTO products.template_version
+                        (run,id,code,revision,book,terms,rule,valid_from,status,actor,correlation)
+                    SELECT run,gen_random_uuid(),code,revision+1,book,terms,rule,valid_from,'APPROVED',actor,correlation
+                    FROM products.template_version WHERE run=? AND id=?
+                    """,
+                    "UPDATE products.template_version SET status='EFFECTIVE', version=version+1 WHERE run=? AND id=?")) {
+                try (var direct = conn.prepareStatement(sql)) {
+                    direct.setObject(1, env.runId());
+                    direct.setObject(2, convTemplateId);
+                    assertEquals("23514", assertThrows(SQLException.class, direct::executeUpdate).getSQLState());
+                }
+                conn.rollback();
+            }
+
             // Record distinct RISK and FINANCE approvals and activate.
             templates.recordReview(conn, env.runId(), UUID.randomUUID(), convTemplateId,
                     ReviewFunction.RISK, ReviewDecision.APPROVE, null,
@@ -87,6 +104,16 @@ final class TemplateGovernanceJdbcTest {
                     ReviewFunction.FINANCE, ReviewDecision.APPROVE, null,
                     env.financeActor(), AccountsTestSupport.BASE_INSTANT, UUID.randomUUID());
 
+            var reviewed = conn.setSavepoint();
+            try (var edit = conn.prepareStatement("""
+                    UPDATE products.template_version SET terms='{}', version=version+1
+                    WHERE run=? AND id=?
+                    """)) {
+                edit.setObject(1, env.runId());
+                edit.setObject(2, convTemplateId);
+                assertEquals("55000", assertThrows(SQLException.class, edit::executeUpdate).getSQLState());
+            }
+            conn.rollback(reviewed);
             TemplateVersionRecord effective = templates.activateTemplate(
                     conn, env.runId(), convTemplateId, draft.version(),
                     env.approverActor(), AccountsTestSupport.BASE_INSTANT, UUID.randomUUID());

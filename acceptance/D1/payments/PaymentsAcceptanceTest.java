@@ -511,8 +511,8 @@ final class PaymentsAcceptanceTest {
             UUID opsChecker = org.createActor(conn, run, UUID.randomUUID(), "sub-ops-c1", pOpsChecker, ActorKind.HUMAN, "ACTIVE");
 
             // Seed synthetic templates & accounts via agreed 030/031 SQL contract + F2 positions.
-            UUID tplConv = insertTemplate(conn, run, "CA-CONV", Book.CONV, bootstrapActor, corr);
-            UUID tplIsl = insertTemplate(conn, run, "CA-ISL", Book.ISL, bootstrapActor, corr);
+            UUID tplConv = insertTemplate(org, conn, run, "CA-CONV", Book.CONV, bootstrapActor, corr);
+            UUID tplIsl = insertTemplate(org, conn, run, "CA-ISL", Book.ISL, bootstrapActor, corr);
             UUID compAcct = insertAccount(conn, run, branchA, "company-a", Book.CONV, tplConv, bootstrapActor, corr);
             UUID empAcct = insertAccount(conn, run, branchB, "employee-b", Book.CONV, tplConv, bootstrapActor, corr);
             UUID islAcct = insertAccount(conn, run, branchB, "islamic-c", Book.ISL, tplIsl, bootstrapActor, corr);
@@ -575,12 +575,12 @@ final class PaymentsAcceptanceTest {
     }
 
     private static UUID insertTemplate(
-            Connection conn, UUID run, String code, Book book, UUID actor, UUID corr) throws SQLException {
+            OrganizationService org, Connection conn, UUID run, String code, Book book, UUID actor, UUID corr) throws SQLException {
         UUID id = UUID.randomUUID();
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.template_version
                     (run, id, code, revision, book, terms, rule, valid_from, valid_to, status, actor, correlation)
-                VALUES (?, ?, ?, 1, ?, '{}'::jsonb, 'ORG-1', ?, NULL, 'APPROVED', ?, ?)
+                VALUES (?, ?, ?, 1, ?, '{}'::jsonb, 'ORG-1', ?, NULL, 'DRAFT', ?, ?)
                 """)) {
             ps.setObject(1, run);
             ps.setObject(2, id);
@@ -590,6 +590,34 @@ final class PaymentsAcceptanceTest {
             ps.setObject(6, actor);
             ps.setObject(7, corr);
             ps.executeUpdate();
+        }
+        for (String function : List.of("RISK", "FINANCE", "SHARIA")) {
+            if (function.equals("SHARIA") && book != Book.ISL) continue;
+            String ref = code + "-" + function;
+            UUID person = org.createPerson(conn, run, UUID.randomUUID(), ref, "ACTIVE", ref);
+            UUID login = org.createActor(conn, run, UUID.randomUUID(), ref, person, ActorKind.HUMAN, "ACTIVE");
+            try (var review = conn.prepareStatement("""
+                    INSERT INTO products.review
+                        (run, id, template, function_code, reviewer, decision, actor, correlation)
+                    VALUES (?, ?, ?, ?, ?, 'APPROVE', ?, ?)
+                    """)) {
+                review.setObject(1, run);
+                review.setObject(2, UUID.randomUUID());
+                review.setObject(3, id);
+                review.setString(4, function);
+                review.setObject(5, person);
+                review.setObject(6, login);
+                review.setObject(7, corr);
+                review.executeUpdate();
+            }
+        }
+        try (var approve = conn.prepareStatement("""
+                UPDATE products.template_version SET status='APPROVED', version=version+1
+                WHERE run=? AND id=?
+                """)) {
+            approve.setObject(1, run);
+            approve.setObject(2, id);
+            assertEquals(1, approve.executeUpdate());
         }
         return id;
     }

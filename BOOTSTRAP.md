@@ -13,7 +13,7 @@ The supported development host for this revision is Linux x86-64 with Bash and G
 | Storage | PostgreSQL 17.7 alpine, JDBC 42.7.8 | [Compose image digests](deploy/local/compose.yaml) |
 | Identity | Keycloak 26.4.7 in local development mode | Loopback discovery for the synthetic realm in F1 |
 
-The project-local psql runner applies numbered migrations transactionally, under a PostgreSQL advisory lock. Reserve 001–009 for integration, 010–019 for accounting, 020–029 for identity and 030–039 for the bank day. Name each file `NNN_description.sql`. Append forward changes to applied migrations. Missing files, duplicate numbers and modified checksums fail the run. Test upgrades on a restored copy. The simulation run registry anchors composite foreign keys.
+The project-local psql runner applies numbered migrations transactionally, under a PostgreSQL advisory lock. Reserve 001–009 for integration, 010–019 for accounting, 020–029 for identity and 030–040 for the bank day. Migration 040 requires new product templates to start as drafts and retain independent review evidence. It preserves existing rows. Review expiry uses the simulated clock in the application. Name each file `NNN_description.sql`. Append forward changes to applied migrations. Missing files, duplicate numbers and modified checksums fail the run. Test upgrades on a restored copy. The simulation run registry anchors composite foreign keys.
 
 ## Local workspaces
 
