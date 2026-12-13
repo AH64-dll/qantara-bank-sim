@@ -10,9 +10,12 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -20,6 +23,15 @@ import java.util.UUID;
  * All methods require a caller-supplied Connection and enforce run-scoped isolation.
  */
 public final class OrganizationService {
+
+    private static final ZoneId CAIRO_ZONE = ZoneId.of("Africa/Cairo");
+
+    record OverlappingGrantAction(String role, String action, String purpose) {}
+
+    record OverlappingAuthority(
+            Set<String> roles,
+            List<OverlappingGrantAction> grantActions,
+            boolean hasOverlappingMandate) {}
 
     public UUID createPerson(
             Connection conn,
@@ -348,6 +360,63 @@ public final class OrganizationService {
             String role,
             LocalDate starts,
             LocalDate ends) throws SQLException {
+        if (!AccessPolicy.isKnownRole(role)) {
+            throw new AccessDeniedException(
+                    AccessDenialCode.INVALID_INPUT, UUID.randomUUID(), "role",
+                    "Unknown or non-canonical role");
+        }
+        if (starts == null || ends == null || ends.isBefore(starts)) {
+            throw new AccessDeniedException(
+                    AccessDenialCode.INVALID_INPUT, UUID.randomUUID(), "window",
+                    "Membership end date must be on or after start date");
+        }
+
+        // Serialize concurrent authority changes for this person.
+        String personStatus = null;
+        try (PreparedStatement lock = conn.prepareStatement(
+                "SELECT status FROM organization.person WHERE run = ? AND id = ? FOR NO KEY UPDATE")) {
+            lock.setObject(1, runId);
+            lock.setObject(2, personId);
+            try (ResultSet rs = lock.executeQuery()) {
+                if (rs.next()) {
+                    personStatus = rs.getString(1);
+                }
+            }
+        }
+        if (personStatus != null && !"ACTIVE".equals(personStatus)) {
+            throw new AccessDeniedException(
+                    AccessDenialCode.PERSON_INACTIVE, UUID.randomUUID(), "person",
+                    "Committee member person is not active");
+        }
+
+        if (personStatus != null) {
+            Instant windowStart = starts.atStartOfDay(CAIRO_ZONE).toInstant();
+            Instant windowEnd = ends.plusDays(1).atStartOfDay(CAIRO_ZONE).toInstant();
+            OverlappingAuthority existing = loadOverlappingAuthority(conn, runId, personId, windowStart, windowEnd);
+            if (AccessPolicy.hasUnknownRole(existing.roles())) {
+                throw new AccessDeniedException(
+                        AccessDenialCode.INVALID_INPUT, UUID.randomUUID(), "role",
+                        "Existing authority contains unknown or non-canonical role");
+            }
+            if (AccessPolicy.hasRoleConflict(role, existing.roles())) {
+                throw new AccessDeniedException(
+                        AccessDenialCode.CONFLICT_OF_INTEREST, UUID.randomUUID(), "role",
+                        "Membership role conflicts with overlapping authority held by the person");
+            }
+            for (OverlappingGrantAction ga : existing.grantActions()) {
+                if (AccessPolicy.isActionProhibitedForRoles(ga.action(), ga.purpose(), Set.of(role))) {
+                    throw new AccessDeniedException(
+                            AccessDenialCode.CONFLICT_OF_INTEREST, UUID.randomUUID(), "role",
+                            "Membership role conflicts with overlapping operational grant action");
+                }
+            }
+            if (AccessPolicy.isPrivilegedNonPaymentRole(role) && existing.hasOverlappingMandate()) {
+                throw new AccessDeniedException(
+                        AccessDenialCode.CONFLICT_OF_INTEREST, UUID.randomUUID(), "role",
+                        "Privileged role conflicts with overlapping signatory mandate");
+            }
+        }
+
         String sql = """
                 INSERT INTO organization.membership (run, id, committee, person, role, starts, ends, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
@@ -363,6 +432,118 @@ public final class OrganizationService {
             ps.executeUpdate();
             return membershipId;
         }
+    }
+
+    static OverlappingAuthority loadOverlappingAuthority(
+            Connection conn, UUID runId, UUID personId, Instant effective, Instant until) throws SQLException {
+        Set<String> roles = new HashSet<>();
+        List<OverlappingGrantAction> grantActions = new ArrayList<>();
+        String grantSql = """
+                WITH RECURSIVE chain(root_id, cur_id, delegated_from, node_live, node_effective, node_until, depth) AS (
+                    SELECT g.id, g.id, g.delegated_from,
+                           (g.effect = 'ALLOW' AND g.revoked IS NULL),
+                           g.effective,
+                           COALESCE(g.until, 'infinity'::timestamptz),
+                           0
+                    FROM organization.role_grant g
+                    WHERE g.run = ? AND g.person = ?
+                    UNION ALL
+                    SELECT c.root_id, parent.id, parent.delegated_from,
+                           (c.node_live AND parent.effect = 'ALLOW' AND parent.revoked IS NULL),
+                           parent.effective,
+                           COALESCE(parent.until, 'infinity'::timestamptz),
+                           c.depth + 1
+                    FROM chain c
+                    JOIN organization.role_grant parent
+                      ON parent.run = ? AND parent.id = c.delegated_from
+                    WHERE c.delegated_from IS NOT NULL AND c.depth < 64
+                ),
+                summary AS (
+                    SELECT root_id,
+                           BOOL_AND(node_live) AS all_live,
+                           MAX(node_effective) AS eff_start,
+                           MIN(node_until) AS eff_end
+                    FROM chain
+                    GROUP BY root_id
+                )
+                SELECT g.role, g.action, g.purpose
+                FROM organization.role_grant g
+                JOIN summary s ON s.root_id = g.id
+                WHERE g.run = ? AND g.person = ?
+                  AND s.all_live
+                  AND s.eff_start < s.eff_end
+                  AND s.eff_start < COALESCE(CAST(? AS timestamptz), 'infinity'::timestamptz)
+                  AND ? < s.eff_end
+                """;
+        Timestamp effTs = Timestamp.from(effective);
+        try (PreparedStatement ps = conn.prepareStatement(grantSql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, personId);
+            ps.setObject(3, runId);
+            ps.setObject(4, runId);
+            ps.setObject(5, personId);
+            if (until != null) {
+                ps.setTimestamp(6, Timestamp.from(until));
+            } else {
+                ps.setNull(6, Types.TIMESTAMP_WITH_TIMEZONE);
+            }
+            ps.setTimestamp(7, effTs);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String r = rs.getString(1);
+                    roles.add(r);
+                    grantActions.add(new OverlappingGrantAction(r, rs.getString(2), rs.getString(3)));
+                }
+            }
+        }
+
+        String memberSql = """
+                SELECT DISTINCT m.role
+                FROM organization.membership m
+                WHERE m.run = ? AND m.person = ? AND m.status = 'ACTIVE'
+                  AND (m.starts::timestamp AT TIME ZONE 'Africa/Cairo') < COALESCE(CAST(? AS timestamptz), 'infinity'::timestamptz)
+                  AND ((m.ends + 1)::timestamp AT TIME ZONE 'Africa/Cairo') > ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(memberSql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, personId);
+            if (until != null) {
+                ps.setTimestamp(3, Timestamp.from(until));
+            } else {
+                ps.setNull(3, Types.TIMESTAMP_WITH_TIMEZONE);
+            }
+            ps.setTimestamp(4, effTs);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    roles.add(rs.getString(1));
+                }
+            }
+        }
+
+        boolean hasMandate;
+        String mandateSql = """
+                SELECT 1
+                FROM organization.mandate m
+                WHERE m.run = ? AND m.person = ? AND m.revoked IS NULL
+                  AND m.effective < COALESCE(CAST(? AS timestamptz), 'infinity'::timestamptz)
+                  AND COALESCE(m.until, 'infinity'::timestamptz) > ?
+                LIMIT 1
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(mandateSql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, personId);
+            if (until != null) {
+                ps.setTimestamp(3, Timestamp.from(until));
+            } else {
+                ps.setNull(3, Types.TIMESTAMP_WITH_TIMEZONE);
+            }
+            ps.setTimestamp(4, effTs);
+            try (ResultSet rs = ps.executeQuery()) {
+                hasMandate = rs.next();
+            }
+        }
+
+        return new OverlappingAuthority(Set.copyOf(roles), List.copyOf(grantActions), hasMandate);
     }
 
     public UUID recordMeeting(

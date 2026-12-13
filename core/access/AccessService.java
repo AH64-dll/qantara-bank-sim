@@ -139,11 +139,14 @@ public final class AccessService {
     }
 
     /**
-     * Issues a new top-level role grant after verifying reviewer separation and conflict-of-interest rules.
+     * Issues a new top-level role grant after verifying canonical role, active distinct parties,
+     * and overlapping authority conflict-of-interest rules.
      */
     public RoleGrantRecord issueRoleGrant(Connection conn, RoleGrantSpec spec) throws SQLException {
-        validateDistinctGrantParties(conn, spec);
-        checkGrantConflicts(conn, spec);
+        Map<UUID, String> statuses = lockAndLoadPersonStatuses(
+                conn, spec.runId(), spec.personId(), spec.issuerPersonId(), spec.reviewerPersonId());
+        validateGrantSpecAndParties(conn, spec, statuses, "GRANT_ISSUE");
+        checkGrantConflicts(conn, spec, "GRANT_ISSUE");
 
         String sql = """
                 INSERT INTO organization.role_grant (
@@ -166,7 +169,9 @@ public final class AccessService {
      */
     public RoleGrantRecord delegateRoleGrant(
             Connection conn, UUID parentGrantId, RoleGrantSpec childSpec) throws SQLException {
-        validateDistinctGrantParties(conn, childSpec);
+        Map<UUID, String> statuses = lockAndLoadPersonStatuses(
+                conn, childSpec.runId(), childSpec.personId(), childSpec.issuerPersonId(), childSpec.reviewerPersonId());
+        validateGrantSpecAndParties(conn, childSpec, statuses, "GRANT_DELEGATE");
 
         // Lock parent grant row to serialize concurrent revocation vs delegation.
         Optional<RoleGrantRecord> parentOpt = lockRoleGrant(conn, childSpec.runId(), parentGrantId);
@@ -240,7 +245,7 @@ public final class AccessService {
                     "dailyCap", "Delegated daily cap exceeds parent daily cap");
         }
 
-        checkGrantConflicts(conn, childSpec);
+        checkGrantConflicts(conn, childSpec, "GRANT_DELEGATE");
 
         String sql = """
                 INSERT INTO organization.role_grant (
@@ -269,21 +274,39 @@ public final class AccessService {
             UUID revokerActorId,
             Instant revokedAt,
             UUID correlationId) throws SQLException {
-        try (var check = conn.prepareStatement("""
-                SELECT 1 FROM organization.role_grant t
-                JOIN organization.person p ON p.run=t.run AND p.id=t.reviewer
-                JOIN organization.actor a ON a.run=p.run AND a.person=p.id
-                WHERE t.run=? AND t.id=? AND a.id=? AND a.status='ACTIVE' AND p.status='ACTIVE'
-                FOR SHARE OF a,p
+        ScopedPrincipal revoker = requireActiveRevoker(
+                conn, runId, revokerActorId, "GRANT_REVOKE", "ROLE_GRANT", grantId,
+                "ACCESS_GOVERNANCE", revokedAt, correlationId);
+
+        UUID reviewerPersonId = null;
+        Instant alreadyRevoked = null;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT reviewer, revoked
+                FROM organization.role_grant
+                WHERE run = ? AND id = ?
+                FOR NO KEY UPDATE
                 """)) {
-            check.setObject(1, runId);
-            check.setObject(2, grantId);
-            check.setObject(3, revokerActorId);
-            try (var rs = check.executeQuery()) {
-                if (!rs.next()) denyAndThrow(conn, runId, revokerActorId, null, "REVOKE",
-                    "ROLE_GRANT", grantId, "GOVERNANCE", AccessPolicy.POLICY_ORG_1,
-                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId, "actor", "Independent reviewer required");
+            ps.setObject(1, runId);
+            ps.setObject(2, grantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    reviewerPersonId = rs.getObject(1, UUID.class);
+                    Timestamp ts = rs.getTimestamp(2);
+                    alreadyRevoked = ts != null ? ts.toInstant() : null;
+                }
             }
+        }
+        if (reviewerPersonId == null || !reviewerPersonId.equals(revoker.personId())) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "GRANT_REVOKE",
+                    "ROLE_GRANT", grantId, "ACCESS_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId,
+                    "actor", "Independent reviewer required");
+        }
+        if (alreadyRevoked != null) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "GRANT_REVOKE",
+                    "ROLE_GRANT", grantId, "ACCESS_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.GRANT_REVOKED, revokedAt, correlationId,
+                    "grantId", "Grant not found or already revoked");
         }
         String sql = """
                 UPDATE organization.role_grant
@@ -295,17 +318,15 @@ public final class AccessService {
             ps.setObject(2, runId);
             ps.setObject(3, grantId);
             if (ps.executeUpdate() != 1) {
-                throw new AccessDeniedException(
-                        AccessDenialCode.GRANT_REVOKED, correlationId, "grantId",
-                        "Grant not found or already revoked");
+                denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "GRANT_REVOKE",
+                        "ROLE_GRANT", grantId, "ACCESS_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                        AccessDenialCode.GRANT_REVOKED, revokedAt, correlationId,
+                        "grantId", "Grant not found or already revoked");
             }
         }
-        Optional<ScopedPrincipal> revoker = revokerActorId != null
-                ? org.resolveActorById(conn, runId, revokerActorId, null)
-                : Optional.empty();
         audit.recordInTransaction(conn, runId,
-                revoker.map(ScopedPrincipal::actorId).orElse(null),
-                revoker.map(ScopedPrincipal::personId).orElse(null),
+                revoker.actorId(),
+                revoker.personId(),
                 null, "GRANT_REVOKE", "ROLE_GRANT", grantId,
                 "ACCESS_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
                 "ALLOW", "GRANT_REVOKED", revokedAt, correlationId,
@@ -313,12 +334,46 @@ public final class AccessService {
     }
 
     public MandateRecord issueMandate(Connection conn, MandateSpec spec) throws SQLException {
+        Map<UUID, String> statuses = lockAndLoadPersonStatuses(
+                conn, spec.runId(), spec.personId(), spec.verifiedByPersonId());
+        UUID auditPerson = statuses.containsKey(spec.personId()) ? spec.personId() : null;
         if (spec.personId().equals(spec.verifiedByPersonId())) {
-            denyAndThrow(conn, spec.runId(), null, spec.personId(), "MANDATE_ISSUE",
+            denyAndThrowWithSubject(conn, spec.runId(), null, auditPerson,
+                    auditPerson == null ? spec.personId().toString() : null, "MANDATE_ISSUE",
                     "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
                     AccessDenialCode.SELF_APPROVAL, spec.effective(), spec.correlationId(),
                     "verifiedBy", "Mandate verifier must be distinct from signatory");
         }
+        requireActiveParty(conn, spec.runId(), statuses, spec.personId(), "MANDATE_ISSUE",
+                "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
+                spec.effective(), spec.correlationId(), "person", "Signatory person is not active");
+        requireActiveParty(conn, spec.runId(), statuses, spec.verifiedByPersonId(), "MANDATE_ISSUE",
+                "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
+                spec.effective(), spec.correlationId(), "verifiedBy", "Mandate verifier person is not active");
+        if (spec.until() != null && !spec.until().isAfter(spec.effective())) {
+            denyAndThrow(conn, spec.runId(), null, spec.verifiedByPersonId(), "MANDATE_ISSUE",
+                    "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
+                    AccessDenialCode.INVALID_INPUT, spec.effective(), spec.correlationId(),
+                    "window", "Mandate expiry must be after effective time");
+        }
+
+        OrganizationService.OverlappingAuthority existing = OrganizationService.loadOverlappingAuthority(
+                conn, spec.runId(), spec.personId(), spec.effective(), spec.until());
+        if (AccessPolicy.hasUnknownRole(existing.roles())) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), "MANDATE_ISSUE",
+                    "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
+                    AccessDenialCode.INVALID_INPUT, spec.effective(), spec.correlationId(),
+                    "role", "Signatory holds an unknown or non-canonical role");
+        }
+        if (AccessPolicy.hasPrivilegedNonPaymentRole(existing.roles())
+                || AccessPolicy.hasAnyRoleConflict(existing.roles())
+                || AccessPolicy.isActionProhibitedForRoles(spec.action(), "CORPORATE_PAYMENTS", existing.roles())) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), "MANDATE_ISSUE",
+                    "MANDATE", spec.mandateId(), "MANDATE_GOVERNANCE", spec.policy(),
+                    AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
+                    "role", "Conflicting or privileged role prohibits signatory mandate");
+        }
+
         String sql = """
                 INSERT INTO organization.mandate (
                     run, id, company, person, account, book, action, policy,
@@ -367,21 +422,39 @@ public final class AccessService {
             UUID revokerActorId,
             Instant revokedAt,
             UUID correlationId) throws SQLException {
-        try (var check = conn.prepareStatement("""
-                SELECT 1 FROM organization.mandate t
-                JOIN organization.person p ON p.run=t.run AND p.id=t.verified_by
-                JOIN organization.actor a ON a.run=p.run AND a.person=p.id
-                WHERE t.run=? AND t.id=? AND a.id=? AND a.status='ACTIVE' AND p.status='ACTIVE'
-                FOR SHARE OF a,p
+        ScopedPrincipal revoker = requireActiveRevoker(
+                conn, runId, revokerActorId, "MANDATE_REVOKE", "MANDATE", mandateId,
+                "MANDATE_GOVERNANCE", revokedAt, correlationId);
+
+        UUID verifiedByPersonId = null;
+        Instant alreadyRevoked = null;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT verified_by, revoked
+                FROM organization.mandate
+                WHERE run = ? AND id = ?
+                FOR NO KEY UPDATE
                 """)) {
-            check.setObject(1, runId);
-            check.setObject(2, mandateId);
-            check.setObject(3, revokerActorId);
-            try (var rs = check.executeQuery()) {
-                if (!rs.next()) denyAndThrow(conn, runId, revokerActorId, null, "REVOKE",
-                    "MANDATE", mandateId, "GOVERNANCE", AccessPolicy.POLICY_ORG_1,
-                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId, "actor", "Independent reviewer required");
+            ps.setObject(1, runId);
+            ps.setObject(2, mandateId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    verifiedByPersonId = rs.getObject(1, UUID.class);
+                    Timestamp ts = rs.getTimestamp(2);
+                    alreadyRevoked = ts != null ? ts.toInstant() : null;
+                }
             }
+        }
+        if (verifiedByPersonId == null || !verifiedByPersonId.equals(revoker.personId())) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "MANDATE_REVOKE",
+                    "MANDATE", mandateId, "MANDATE_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId,
+                    "actor", "Independent reviewer required");
+        }
+        if (alreadyRevoked != null) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "MANDATE_REVOKE",
+                    "MANDATE", mandateId, "MANDATE_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.MANDATE_REVOKED, revokedAt, correlationId,
+                    "mandateId", "Mandate not found or already revoked");
         }
         String sql = """
                 UPDATE organization.mandate
@@ -393,17 +466,15 @@ public final class AccessService {
             ps.setObject(2, runId);
             ps.setObject(3, mandateId);
             if (ps.executeUpdate() != 1) {
-                throw new AccessDeniedException(
-                        AccessDenialCode.MANDATE_REVOKED, correlationId, "mandateId",
-                        "Mandate not found or already revoked");
+                denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), "MANDATE_REVOKE",
+                        "MANDATE", mandateId, "MANDATE_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                        AccessDenialCode.MANDATE_REVOKED, revokedAt, correlationId,
+                        "mandateId", "Mandate not found or already revoked");
             }
         }
-        Optional<ScopedPrincipal> revoker = revokerActorId != null
-                ? org.resolveActorById(conn, runId, revokerActorId, null)
-                : Optional.empty();
         audit.recordInTransaction(conn, runId,
-                revoker.map(ScopedPrincipal::actorId).orElse(null),
-                revoker.map(ScopedPrincipal::personId).orElse(null),
+                revoker.actorId(),
+                revoker.personId(),
                 null, "MANDATE_REVOKE", "MANDATE", mandateId,
                 "MANDATE_GOVERNANCE", AccessPolicy.POLICY_ORG_1,
                 "ALLOW", "MANDATE_REVOKED", revokedAt, correlationId,
@@ -415,6 +486,10 @@ public final class AccessService {
      * delegation ancestor chains, explicit denials, time windows, ceilings and conflicts.
      */
     public AccessDecision authorize(Connection conn, AccessRequest req) throws SQLException {
+        return authorize(conn, req, true);
+    }
+
+    private AccessDecision authorize(Connection conn, AccessRequest req, boolean checkRemainingBudget) throws SQLException {
         lockAuthority(conn, req.runId(), req.actorId());
         Optional<ScopedPrincipal> optPrincipal = org.resolveActorById(conn, req.runId(), req.actorId(), null);
         if (optPrincipal.isEmpty()) {
@@ -451,8 +526,27 @@ public final class AccessService {
                     principal.actorId(), req.policy(), auditId, "Person is not active");
         }
 
-        // Evaluate active roles and conflict-of-interest prohibitions at execution time.
+        // Evaluate active roles, canonical role validity and conflict-of-interest prohibitions at execution time.
         Set<String> activeRoles = loadActiveRolesForPerson(conn, req.runId(), principal.personId(), req.asOf());
+        if (AccessPolicy.hasUnknownRole(activeRoles)) {
+            UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
+                    req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
+                    AccessDenialCode.INVALID_INPUT, req.asOf(), req.correlationId(),
+                    Map.of("reason", "unknown_or_noncanonical_role"));
+            return new AccessDecision(false, AccessDenialCode.INVALID_INPUT, null, principal.personId(),
+                    principal.actorId(), req.policy(), auditId, "Active authority includes an unknown or non-canonical role");
+        }
+        if (AccessPolicy.hasAnyRoleConflict(activeRoles)) {
+            AccessDenialCode code = (activeRoles.contains("INTERNAL_AUDITOR") && activeRoles.contains("EXTERNAL_AUDITOR"))
+                    ? AccessDenialCode.AUDIT_INDEPENDENCE_VIOLATION
+                    : AccessDenialCode.CONFLICT_OF_INTEREST;
+            UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
+                    req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
+                    code, req.asOf(), req.correlationId(),
+                    Map.of("reason", "conflicting_active_roles"));
+            return new AccessDecision(false, code, null, principal.personId(),
+                    principal.actorId(), req.policy(), auditId, "Conflicting active roles prohibit execution");
+        }
         if (AccessPolicy.isActionProhibitedForRoles(req.action(), req.purpose(), activeRoles)) {
             UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
                     req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
@@ -601,7 +695,7 @@ public final class AccessService {
                     principal.actorId(), req.policy(), auditId, detail);
         }
 
-        if (req.amountPiastres() != null) {
+        if (checkRemainingBudget && req.amountPiastres() != null) {
             for (var budget : GrantBudget.limits(conn, req.runId(), chosenGrant.id(), principal.personId())) {
                 if (fitsGrantBudget(conn, req, budget)) continue;
                 UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
@@ -622,7 +716,15 @@ public final class AccessService {
 
     /** Authorizes a request or throws AccessDeniedException if denied. */
     public AccessDecision requireAuthorized(Connection conn, AccessRequest req) throws SQLException {
-        AccessDecision decision = authorize(conn, req);
+        return requireAllowed(req, authorize(conn, req));
+    }
+
+    /** Live authority and transaction ceiling only. New effects must reserve their budget atomically. */
+    public AccessDecision requireCommandAuthority(Connection conn, AccessRequest req) throws SQLException {
+        return requireAllowed(req, authorize(conn, req, false));
+    }
+
+    private static AccessDecision requireAllowed(AccessRequest req, AccessDecision decision) {
         if (!decision.allowed()) {
             throw new AccessDeniedException(
                     decision.denialCode(), req.correlationId(), "authorization", decision.detail());
@@ -680,13 +782,22 @@ public final class AccessService {
                     "approver", "Preparer cannot approve own instruction across any login");
         }
 
-        // Conflict-of-interest check: privileged non-payment roles cannot approve payments.
+        // Conflict-of-interest check: privileged non-payment roles cannot approve any mandate
+        // (including APPROVE_WIRE or custom mandate actions) and conflicting/unknown roles are denied.
         Set<String> activeRoles = loadActiveRolesForPerson(conn, cmd.runId(), approverPersonId, cmd.decidedAt());
-        if (AccessPolicy.isActionProhibitedForRoles(cmd.action(), cmd.purpose(), activeRoles)) {
+        if (AccessPolicy.hasUnknownRole(activeRoles)) {
+            denyAndThrow(conn, cmd.runId(), principal.actorId(), approverPersonId, cmd.action(),
+                    "INSTRUCTION_REVISION", cmd.revisionId(), cmd.purpose(), cmd.policy(),
+                    AccessDenialCode.INVALID_INPUT, cmd.decidedAt(), cmd.correlationId(),
+                    "role", "Approver holds unknown or non-canonical role");
+        }
+        if (AccessPolicy.hasPrivilegedNonPaymentRole(activeRoles)
+                || AccessPolicy.hasAnyRoleConflict(activeRoles)
+                || AccessPolicy.isActionProhibitedForRoles(cmd.action(), cmd.purpose(), activeRoles)) {
             denyAndThrow(conn, cmd.runId(), principal.actorId(), approverPersonId, cmd.action(),
                     "INSTRUCTION_REVISION", cmd.revisionId(), cmd.purpose(), cmd.policy(),
                     AccessDenialCode.CONFLICT_OF_INTEREST, cmd.decidedAt(), cmd.correlationId(),
-                    "role", "Conflicting role prohibits payment approval");
+                    "role", "Conflicting or privileged role prohibits mandate approval");
         }
 
         // Duplicate person approval check across all logins before locking mandates.
@@ -888,6 +999,7 @@ public final class AccessService {
             String policy,
             Instant asOf,
             UUID correlationId) throws SQLException {
+        lockAuthority(conn, runId, actorId);
         Optional<ScopedPrincipal> optPrincipal = org.resolveActorById(conn, runId, actorId, null);
         if (optPrincipal.isEmpty() || !optPrincipal.get().isActive()) {
             AccessDenialCode code = optPrincipal.isEmpty()
@@ -928,9 +1040,28 @@ public final class AccessService {
                     "Requested purpose does not match case purpose");
         }
 
-        // Check active role prohibitions (e.g., support officer or access admin cannot inspect AML cases).
+        // Check active role validity, conflicts and prohibitions (e.g., support officer or access admin on AML cases).
+        List<EvaluatedGrant> grants = List.of();
         if (principal.personId() != null) {
             Set<String> activeRoles = loadActiveRolesForPerson(conn, runId, principal.personId(), asOf);
+            if (AccessPolicy.hasUnknownRole(activeRoles)) {
+                UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
+                        action, "CASE", caseId, purpose, policy,
+                        AccessDenialCode.INVALID_INPUT, asOf, correlationId,
+                        Map.of("reason", "unknown_or_noncanonical_role"));
+                return new AccessDecision(false, AccessDenialCode.INVALID_INPUT, null,
+                        principal.personId(), principal.actorId(), policy, auditId,
+                        "Active authority includes an unknown or non-canonical role");
+            }
+            if (AccessPolicy.hasAnyRoleConflict(activeRoles)) {
+                UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
+                        action, "CASE", caseId, purpose, policy,
+                        AccessDenialCode.CONFLICT_OF_INTEREST, asOf, correlationId,
+                        Map.of("reason", "conflicting_active_roles"));
+                return new AccessDecision(false, AccessDenialCode.CONFLICT_OF_INTEREST, null,
+                        principal.personId(), principal.actorId(), policy, auditId,
+                        "Conflicting active roles prohibit case access");
+            }
             if (AccessPolicy.isActionProhibitedForRoles(action, record.purpose(), activeRoles)) {
                 UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
                         action, "CASE", caseId, purpose, policy,
@@ -940,10 +1071,27 @@ public final class AccessService {
                         principal.personId(), principal.actorId(), policy, auditId,
                         "Active role is prohibited from accessing this restricted case");
             }
+
+            // Explicit DENY grants (including INSTITUTION and CASE scopes) override both case ownership
+            // and non-owner CASE-scoped ALLOW grants.
+            grants = loadCandidateGrants(conn, runId, principal.personId(), action, purpose, policy, asOf);
+            for (EvaluatedGrant eg : grants) {
+                if (eg.grant().effect() == GrantEffect.DENY
+                        && eg.chainValid()
+                        && AccessPolicy.grantMatchesScope(eg.grant(), "CASE", caseId, null, null)) {
+                    UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
+                            action, "CASE", caseId, purpose, policy,
+                            AccessDenialCode.EXPLICIT_DENY, asOf, correlationId,
+                            Map.of("denyGrantId", eg.grant().id().toString()));
+                    return new AccessDecision(false, AccessDenialCode.EXPLICIT_DENY, eg.grant().id(),
+                            principal.personId(), principal.actorId(), policy, auditId,
+                            "Explicit deny overrides case access");
+                }
+            }
         }
 
         // Case owner (matching by stable person across logins, or exact actor for non-human) is permitted
-        // unless explicitly denied by a CASE-scoped DENY grant.
+        // when not explicitly denied.
         Optional<ScopedPrincipal> ownerPrincipal = org.resolveActorById(conn, runId, record.ownerActorId(), null);
         boolean isOwner = record.ownerActorId().equals(principal.actorId())
                 || (principal.personId() != null
@@ -951,24 +1099,6 @@ public final class AccessService {
                     && principal.personId().equals(ownerPrincipal.get().personId()));
 
         if (isOwner) {
-            // Still check for explicit DENY grant on this case!
-            if (principal.personId() != null) {
-                List<EvaluatedGrant> grants = loadCandidateGrants(
-                        conn, runId, principal.personId(), action, purpose, policy, asOf);
-                for (EvaluatedGrant eg : grants) {
-                    if (eg.grant().effect() == GrantEffect.DENY
-                            && eg.chainValid()
-                            && AccessPolicy.grantMatchesScope(eg.grant(), "CASE", caseId, null, null)) {
-                        UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
-                                action, "CASE", caseId, purpose, policy,
-                                AccessDenialCode.EXPLICIT_DENY, asOf, correlationId,
-                                Map.of("denyGrantId", eg.grant().id().toString()));
-                        return new AccessDecision(false, AccessDenialCode.EXPLICIT_DENY, eg.grant().id(),
-                                principal.personId(), principal.actorId(), policy, auditId,
-                                "Explicit deny overrides case ownership");
-                    }
-                }
-            }
             UUID auditId = audit.recordInTransaction(conn, runId, principal.actorId(), principal.personId(), null,
                     action, "CASE", caseId, purpose, policy,
                     "ALLOW", "CASE_OWNER_AUTHORIZED", asOf, correlationId,
@@ -979,22 +1109,6 @@ public final class AccessService {
 
         // Otherwise, require an explicit active CASE-scoped ALLOW grant targeting this exact caseId.
         if (principal.personId() != null) {
-            List<EvaluatedGrant> grants = loadCandidateGrants(
-                    conn, runId, principal.personId(), action, purpose, policy, asOf);
-            for (EvaluatedGrant eg : grants) {
-                if (eg.grant().effect() == GrantEffect.DENY
-                        && eg.chainValid()
-                        && eg.grant().scopeKind() == ScopeKind.CASE
-                        && caseId.equals(eg.grant().objectRef())) {
-                    UUID auditId = audit.recordDenial(conn, runId, principal.actorId(), principal.personId(), null,
-                            action, "CASE", caseId, purpose, policy,
-                            AccessDenialCode.EXPLICIT_DENY, asOf, correlationId,
-                            Map.of("denyGrantId", eg.grant().id().toString()));
-                    return new AccessDecision(false, AccessDenialCode.EXPLICIT_DENY, eg.grant().id(),
-                            principal.personId(), principal.actorId(), policy, auditId,
-                            "Explicit deny on restricted case");
-                }
-            }
             for (EvaluatedGrant eg : grants) {
                 if (eg.grant().effect() == GrantEffect.ALLOW
                         && eg.chainValid()
@@ -1049,7 +1163,11 @@ public final class AccessService {
         for (UUID actorId : attendingAuditorActorIds) {
             Optional<ScopedPrincipal> opt = org.resolveActorById(conn, runId, actorId, null);
             if (opt.isEmpty() || !opt.get().isActive() || opt.get().personId() == null) {
-                denyAndThrow(conn, runId, actorId, null, "EXTERNAL_AUDITOR_VERIFY",
+                denyAndThrowWithSubject(conn, runId,
+                        opt.map(ScopedPrincipal::actorId).orElse(null),
+                        opt.map(ScopedPrincipal::personId).orElse(null),
+                        opt.isEmpty() ? (actorId != null ? actorId.toString() : "missing-auditor") : null,
+                        "EXTERNAL_AUDITOR_VERIFY",
                         "COMMITTEE", auditCommitteeId, "EXTERNAL_AUDIT", AccessPolicy.POLICY_ORG_1,
                         AccessDenialCode.AUDIT_INDEPENDENCE_VIOLATION, asOf, correlationId,
                         "auditor", "External auditor actor is missing or inactive");
@@ -1065,11 +1183,12 @@ public final class AccessService {
             }
 
             Set<String> activeRoles = loadActiveRolesForPerson(conn, runId, personId, asOf);
-            if (activeRoles.contains("INTERNAL_AUDITOR")) {
+            if (activeRoles.contains("INTERNAL_AUDITOR")
+                    || AccessPolicy.hasRoleConflict("EXTERNAL_AUDITOR", activeRoles)) {
                 denyAndThrow(conn, runId, auditor.actorId(), personId, "EXTERNAL_AUDITOR_VERIFY",
                         "COMMITTEE", auditCommitteeId, "EXTERNAL_AUDIT", AccessPolicy.POLICY_ORG_1,
                         AccessDenialCode.AUDIT_INDEPENDENCE_VIOLATION, asOf, correlationId,
-                        "auditor", "Internal auditor cannot serve as external auditor");
+                        "auditor", "Conflicting role prevents serving as external auditor");
             }
 
             if (org.hasShareholderConflict(conn, runId, personId, bankCompanyId, meetingDate)) {
@@ -1182,44 +1301,222 @@ public final class AccessService {
         }
     }
 
-    private void validateDistinctGrantParties(Connection conn, RoleGrantSpec spec) throws SQLException {
+    private Map<UUID, String> lockAndLoadPersonStatuses(
+            Connection conn, UUID runId, UUID granteePersonId, UUID... supportingPersonIds) throws SQLException {
+        // Lock involved persons in deterministic ascending UUID order to avoid deadlocks.
+        // Grantee takes FOR NO KEY UPDATE to serialize concurrent authority mutations;
+        // issuers/reviewers take FOR SHARE so they cannot be suspended mid-issuance.
+        List<UUID> sorted = new ArrayList<>();
+        sorted.add(granteePersonId);
+        for (UUID id : supportingPersonIds) {
+            if (id != null && !sorted.contains(id)) {
+                sorted.add(id);
+            }
+        }
+        sorted.sort(UUID::compareTo);
+        Map<UUID, String> statuses = new HashMap<>();
+        for (UUID id : sorted) {
+            String sql = id.equals(granteePersonId)
+                    ? "SELECT status FROM organization.person WHERE run = ? AND id = ? FOR NO KEY UPDATE"
+                    : "SELECT status FROM organization.person WHERE run = ? AND id = ? FOR SHARE";
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setObject(1, runId);
+                ps.setObject(2, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        statuses.put(id, rs.getString(1));
+                    }
+                }
+            }
+        }
+        return statuses;
+    }
+
+    private void requireActiveParty(
+            Connection conn,
+            UUID runId,
+            Map<UUID, String> statuses,
+            UUID partyPersonId,
+            String action,
+            String resourceType,
+            UUID resourceId,
+            String purpose,
+            String policy,
+            Instant at,
+            UUID correlationId,
+            String safeField,
+            String message) throws SQLException {
+        String status = statuses.get(partyPersonId);
+        if (!"ACTIVE".equals(status)) {
+            boolean existsInRun = status != null;
+            denyAndThrowWithSubject(conn, runId, null, existsInRun ? partyPersonId : null,
+                    existsInRun ? null : partyPersonId.toString(),
+                    action, resourceType, resourceId, purpose, policy,
+                    AccessDenialCode.PERSON_INACTIVE, at, correlationId, safeField, message);
+        }
+    }
+
+    private void validateGrantSpecAndParties(
+            Connection conn, RoleGrantSpec spec, Map<UUID, String> statuses, String auditAction) throws SQLException {
+        UUID auditIssuer = statuses.containsKey(spec.issuerPersonId()) ? spec.issuerPersonId() : null;
         if (spec.issuerPersonId().equals(spec.reviewerPersonId())
                 || spec.personId().equals(spec.reviewerPersonId())
                 || spec.personId().equals(spec.issuerPersonId())) {
-            denyAndThrow(conn, spec.runId(), null, spec.issuerPersonId(), "GRANT_ISSUE",
+            denyAndThrowWithSubject(conn, spec.runId(), null, auditIssuer,
+                    auditIssuer == null ? spec.issuerPersonId().toString() : null, auditAction,
                     "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
                     AccessDenialCode.SELF_APPROVAL, spec.effective(), spec.correlationId(),
                     "reviewer", "Grantee, issuer and reviewer must be three distinct persons");
         }
+        requireActiveParty(conn, spec.runId(), statuses, spec.personId(), auditAction,
+                "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                spec.effective(), spec.correlationId(), "person", "Grantee person is not active");
+        requireActiveParty(conn, spec.runId(), statuses, spec.issuerPersonId(), auditAction,
+                "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                spec.effective(), spec.correlationId(), "issuer", "Issuer person is not active");
+        requireActiveParty(conn, spec.runId(), statuses, spec.reviewerPersonId(), auditAction,
+                "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                spec.effective(), spec.correlationId(), "reviewer", "Reviewer person is not active");
+        if (!AccessPolicy.isKnownRole(spec.role())) {
+            denyAndThrow(conn, spec.runId(), null, spec.issuerPersonId(), auditAction,
+                    "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                    AccessDenialCode.INVALID_INPUT, spec.effective(), spec.correlationId(),
+                    "role", "Unknown or non-canonical role");
+        }
+        if (spec.until() != null && !spec.until().isAfter(spec.effective())) {
+            denyAndThrow(conn, spec.runId(), null, spec.issuerPersonId(), auditAction,
+                    "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                    AccessDenialCode.INVALID_INPUT, spec.effective(), spec.correlationId(),
+                    "window", "Grant expiry must be after effective time");
+        }
     }
 
-    private void checkGrantConflicts(Connection conn, RoleGrantSpec spec) throws SQLException {
-        try (var lock = conn.prepareStatement("SELECT id FROM organization.person WHERE run=? AND id=? FOR NO KEY UPDATE")) {
-            lock.setObject(1, spec.runId());
-            lock.setObject(2, spec.personId());
-            lock.executeQuery().close();
+    private ScopedPrincipal requireActiveRevoker(
+            Connection conn,
+            UUID runId,
+            UUID revokerActorId,
+            String action,
+            String resourceType,
+            UUID resourceId,
+            String purpose,
+            Instant revokedAt,
+            UUID correlationId) throws SQLException {
+        Optional<ScopedPrincipal> opt = resolveAndLockActor(conn, runId, revokerActorId);
+        if (opt.isEmpty()) {
+            String subjectRef = revokerActorId != null ? revokerActorId.toString() : "missing-revoker";
+            denyAndThrowWithSubject(conn, runId, null, null, subjectRef, action,
+                    resourceType, resourceId, purpose, AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.ACTOR_NOT_FOUND, revokedAt, correlationId,
+                    "actor", "Revoker actor not found in run");
         }
+        ScopedPrincipal revoker = opt.get();
+        if (!"ACTIVE".equals(revoker.actorStatus())) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), action,
+                    resourceType, resourceId, purpose, AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.ACTOR_INACTIVE, revokedAt, correlationId,
+                    "actor", "Revoker actor is not active");
+        }
+        if (revoker.personId() == null || !"ACTIVE".equals(revoker.personStatus())) {
+            denyAndThrow(conn, runId, revoker.actorId(), revoker.personId(), action,
+                    resourceType, resourceId, purpose, AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.PERSON_INACTIVE, revokedAt, correlationId,
+                    "actor", "Revoker person is not active");
+        }
+        return revoker;
+    }
+
+    private Optional<ScopedPrincipal> resolveAndLockActor(Connection conn, UUID runId, UUID actorId)
+            throws SQLException {
+        if (actorId == null) {
+            return Optional.empty();
+        }
+        String sql = """
+                SELECT a.run, a.id, a.subject, a.person, a.kind, a.status, p.status
+                FROM organization.actor a
+                LEFT JOIN organization.person p ON p.run = a.run AND p.id = a.person
+                WHERE a.run = ? AND a.id = ?
+                FOR SHARE OF a
+                """;
+        ScopedPrincipal principal;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, actorId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                principal = new ScopedPrincipal(
+                        rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class),
+                        rs.getString(3),
+                        rs.getObject(4, UUID.class),
+                        ActorKind.valueOf(rs.getString(5)),
+                        rs.getString(6),
+                        rs.getString(7),
+                        null);
+            }
+        }
+        if (principal.personId() != null) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT status FROM organization.person WHERE run = ? AND id = ? FOR SHARE")) {
+                ps.setObject(1, runId);
+                ps.setObject(2, principal.personId());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        principal = new ScopedPrincipal(
+                                principal.runId(), principal.actorId(), principal.subject(),
+                                principal.personId(), principal.kind(), principal.actorStatus(),
+                                rs.getString(1), null);
+                    }
+                }
+            }
+        }
+        return Optional.of(principal);
+    }
+
+    private void checkGrantConflicts(Connection conn, RoleGrantSpec spec, String auditAction) throws SQLException {
         if (spec.effect() != GrantEffect.ALLOW) {
             return;
         }
-        Set<String> activeRoles = loadActiveRolesForPerson(conn, spec.runId(), spec.personId(), spec.effective());
-        if (AccessPolicy.hasRoleConflict(spec.role(), activeRoles)) {
-            denyAndThrow(conn, spec.runId(), null, spec.personId(), "GRANT_ISSUE",
+        OrganizationService.OverlappingAuthority existing = OrganizationService.loadOverlappingAuthority(
+                conn, spec.runId(), spec.personId(), spec.effective(), spec.until());
+        if (AccessPolicy.hasUnknownRole(existing.roles())) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
+                    "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                    AccessDenialCode.INVALID_INPUT, spec.effective(), spec.correlationId(),
+                    "role", "Grantee holds an unknown or non-canonical role");
+        }
+        if (AccessPolicy.hasRoleConflict(spec.role(), existing.roles())) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
                     "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
                     AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
-                    "role", "Requested role conflicts with an active role held by the grantee");
+                    "role", "Requested role conflicts with overlapping authority held by the grantee");
         }
         if (AccessPolicy.isActionProhibitedForRoles(spec.action(), spec.purpose(), Set.of(spec.role()))
-                || AccessPolicy.isActionProhibitedForRoles(spec.action(), spec.purpose(), activeRoles)) {
-            denyAndThrow(conn, spec.runId(), null, spec.personId(), "GRANT_ISSUE",
+                || AccessPolicy.isActionProhibitedForRoles(spec.action(), spec.purpose(), existing.roles())) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
                     "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
                     AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
                     "action", "Requested action/purpose is prohibited for grantee role");
         }
+        for (OrganizationService.OverlappingGrantAction ga : existing.grantActions()) {
+            if (AccessPolicy.isActionProhibitedForRoles(ga.action(), ga.purpose(), Set.of(spec.role()))) {
+                denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
+                        "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                        AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
+                        "role", "Requested role conflicts with an overlapping grant action held by the grantee");
+            }
+        }
+        if (AccessPolicy.isPrivilegedNonPaymentRole(spec.role()) && existing.hasOverlappingMandate()) {
+            denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
+                    "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
+                    AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
+                    "role", "Privileged role conflicts with an overlapping signatory mandate");
+        }
         if ("EXTERNAL_AUDITOR".equals(spec.role()) && spec.auditedCompanyId() != null) {
             LocalDate effDate = spec.effective().atZone(CAIRO_ZONE).toLocalDate();
             if (org.hasShareholderConflict(conn, spec.runId(), spec.personId(), spec.auditedCompanyId(), effDate)) {
-                denyAndThrow(conn, spec.runId(), null, spec.personId(), "GRANT_ISSUE",
+                denyAndThrow(conn, spec.runId(), null, spec.personId(), auditAction,
                         "ROLE_GRANT", spec.grantId(), spec.purpose(), spec.policy(),
                         AccessDenialCode.CONFLICT_OF_INTEREST, spec.effective(), spec.correlationId(),
                         "role", "Shareholder cannot be granted EXTERNAL_AUDITOR role");
@@ -1452,7 +1749,7 @@ public final class AccessService {
                        effective, until, revoked, issuer, reviewer, version
                 FROM organization.role_grant
                 WHERE run = ? AND id = ?
-                FOR UPDATE
+                FOR NO KEY UPDATE
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setObject(1, runId);
@@ -1575,6 +1872,17 @@ public final class AccessService {
             ps.setObject(4, run);
             ps.executeQuery().close();
         }
+        try (var ps = conn.prepareStatement("""
+                SELECT m.id FROM organization.membership m
+                JOIN organization.actor a ON a.run = m.run AND a.person = m.person
+                WHERE a.run = ? AND a.id = ?
+                ORDER BY m.id
+                FOR SHARE OF m
+                """)) {
+            ps.setObject(1, run);
+            ps.setObject(2, actor);
+            ps.executeQuery().close();
+        }
     }
 
     private static AccessRequest signatureRequest(ApprovalCommand cmd, UUID actor) {
@@ -1636,8 +1944,14 @@ public final class AccessService {
                         continue;
                     }
                     AccessDecision current = authorize(conn, signatureRequest(cmd, actor));
+                    Set<String> prevRoles = loadActiveRolesForPerson(conn, cmd.runId(), person, cmd.decidedAt());
                     if (current.allowed() && person.equals(current.personId())
-                            && current.grantId().equals(rs.getObject("role_grant", UUID.class))) live.add(current);
+                            && current.grantId().equals(rs.getObject("role_grant", UUID.class))
+                            && !AccessPolicy.hasPrivilegedNonPaymentRole(prevRoles)
+                            && !AccessPolicy.hasAnyRoleConflict(prevRoles)
+                            && !AccessPolicy.hasUnknownRole(prevRoles)) {
+                        live.add(current);
+                    }
                 }
             }
         }
@@ -1742,10 +2056,30 @@ public final class AccessService {
             UUID correlationId,
             String safeField,
             String message) throws SQLException {
+        denyAndThrowWithSubject(conn, runId, actorId, personId, null, action, resourceType, resourceId,
+                purpose, policy, code, at, correlationId, safeField, message);
+    }
+
+    private void denyAndThrowWithSubject(
+            Connection conn,
+            UUID runId,
+            UUID actorId,
+            UUID personId,
+            String subjectRef,
+            String action,
+            String resourceType,
+            UUID resourceId,
+            String purpose,
+            String policy,
+            AccessDenialCode code,
+            Instant at,
+            UUID correlationId,
+            String safeField,
+            String message) throws SQLException {
         Map<String, Object> details = new HashMap<>();
         details.put("field", safeField);
         details.put("message", message);
-        audit.recordDenial(conn, runId, actorId, personId, null,
+        audit.recordDenial(conn, runId, actorId, personId, subjectRef,
                 action, resourceType, resourceId, purpose, policy,
                 code, at, correlationId, details);
         throw new AccessDeniedException(code, correlationId, safeField, message);

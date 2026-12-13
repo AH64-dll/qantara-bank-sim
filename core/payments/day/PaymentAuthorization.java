@@ -151,7 +151,7 @@ final class PaymentAuthorization {
             UUID branchId,
             Book book,
             Long amountPiastres) throws SQLException {
-        return accessService.requireAuthorized(conn, AccessRequest.of(
+        var request = AccessRequest.of(
                 ctx.runId(),
                 ctx.actorId(),
                 action,
@@ -164,7 +164,16 @@ final class PaymentAuthorization {
                 amountPiastres,
                 ctx.asOf(),
                 ctx.correlationId(),
-                false));
+                false);
+        // CommandStore checks current authority before returning a stored response.
+        // Only a new economic effect consumes capacity, inside its transaction.
+        return switch (action) {
+            case ACTION_OPENING_CASH, ACTION_CASH_DEPOSIT, ACTION_CASH_WITHDRAWAL,
+                    ACTION_APPROVE_PAYROLL, ACTION_APPROVE_TRANSFER, ACTION_SUBMIT_TRANSFER,
+                    ACTION_APPROVE_REVERSAL, ACTION_CAPTURE_HOLD ->
+                    accessService.requireCommandAuthority(conn, request);
+            default -> accessService.requireAuthorized(conn, request);
+        };
     }
 
     /**
@@ -322,7 +331,8 @@ final class PaymentAuthorization {
             String purpose,
             Book book,
             long amountPiastres,
-            Instant dailyWindowStart) throws SQLException {
+            Instant periodStart) throws SQLException {
+        Instant dailyWindowStart = cairoBusinessDayStart(ctx.asOf().atZone(CAIRO_ZONE).toLocalDate());
         if (decision == null || decision.grantId() == null || decision.personId() == null) {
             return;
         }

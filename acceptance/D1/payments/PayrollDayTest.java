@@ -37,7 +37,12 @@ class PayrollDayTest {
                     role.equals("PAYMENT_OPERATOR") ? "PAYMENT_OPERATIONS" :
                     account == null ? "BRANCH_CASH_OPERATIONS" : "CORPORATE_PAYMENTS", "ORG-1", GrantEffect.ALLOW,
                     account == null ? ScopeKind.INSTITUTION : ScopeKind.ACCOUNT, null,
-                    account == null ? null : bank.access.Book.CONV, account, 2_000_000L, null, false, null,
+                    account == null ? null : bank.access.Book.CONV, account, 2_000_000L,
+                    switch (action) {
+                        case "CASH_DEPOSIT" -> 1_000_000L;
+                        case "APPROVE_PAYROLL" -> 600_000L;
+                        default -> null;
+                    }, false, null,
                     BASE_INSTANT, null, env.issuerPerson(), env.reviewerPerson(), UUID.randomUUID(), null));
         }
         return person;
@@ -91,6 +96,12 @@ class PayrollDayTest {
                 new Money("EGP", "500000"), "capital-001"));
         payments.depositCash(ctx("cash", "deposit"), new CashDepositRequest("dep-001", a.id(),
                 "CORP-A-001", new Money("EGP", "1000000")));
+        for (String key : List.of("deposit", "deposit-retry")) {
+            payments.depositCash(ctx("cash", key), new CashDepositRequest("dep-001", a.id(),
+                    "CORP-A-001", new Money("EGP", "1000000")));
+        }
+        assertEquals(PaymentErrorCode.DAILY_CAP_EXCEEDED, assertThrows(PaymentException.class, () -> payments.depositCash(ctx("cash", "over-budget"),
+                new CashDepositRequest("dep-002", a.id(), "CORP-A-001", new Money("EGP", "1")))).code());
         var payroll = new PayrollRequest("pay-001", "CORP-A-001",
                 List.of(new PayrollItem("item-001", "EMP-B-001", new Money("EGP", "300000"))));
         var submitted = payments.submitPayroll(ctx("maker", "submit"), payroll);
@@ -193,6 +204,8 @@ class PayrollDayTest {
             var second = payments.submitPayroll(ctx("maker", "new-submit"), new PayrollRequest("pay-002",
                     "CORP-A-001", List.of(new PayrollItem("item-001", "EMP-B-001", new Money("EGP", "300000")))));
             assertNotEquals(id("instruction").toString(), second.instructionId());
+            assertTrue(payments.approvePayroll(ctx("signer", "second-approval"), UUID.fromString(second.instructionId()),
+                    new ApprovalRequest(1, "APPROVE")).posted());
             assertTrue(payments.approvePayroll(ctx("signer", "second-approval"), UUID.fromString(second.instructionId()),
                     new ApprovalRequest(1, "APPROVE")).posted());
             assertEquals(400000, PositionService.getPosition(db, id("run"), id("company")).orElseThrow().booked());

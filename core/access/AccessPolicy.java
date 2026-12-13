@@ -20,6 +20,7 @@ public final class AccessPolicy {
             "REGISTRAR",
             "BOARD_SECRETARY",
             "DIRECTOR",
+            "NON_EXECUTIVE_DIRECTOR",
             "COMMITTEE_MEMBER",
             "CEO",
             "BUSINESS_HEAD",
@@ -90,8 +91,19 @@ public final class AccessPolicy {
             "BRANCH_MANAGER",
             "PAYMENT_OPERATOR",
             "SETTLEMENT_REVIEWER",
+            "CARD_OFFICER",
+            "DISPUTE_OFFICER",
+            "RELATIONSHIP_OFFICER",
+            "SERVICE_OFFICER",
             "TREASURY_DEALER",
+            "TREASURY_REVIEWER",
             "LOAN_OFFICER",
+            "UNDERWRITER",
+            "CREDIT_AUTHORITY",
+            "COLLECTIONS_OFFICER",
+            "FINANCE_ACCOUNTANT",
+            "CONTROLLER",
+            "COMPANY_ADMIN",
             "COMPANY_PREPARER",
             "COMPANY_SIGNATORY",
             "INDIVIDUAL_CUSTOMER"
@@ -109,14 +121,44 @@ public final class AccessPolicy {
 
     public static final Set<String> PAYMENT_AND_APPROVAL_ACTIONS = Set.of(
             "SUBMIT_PAYROLL",
+            "EDIT_PAYROLL",
             "APPROVE_PAYROLL",
             "SUBMIT_TRANSFER",
             "APPROVE_TRANSFER",
+            "SUBMIT_WIRE",
+            "APPROVE_WIRE",
             "CREATE_PAYMENT",
             "APPROVE_PAYMENT",
+            "REQUEST_REVERSAL",
+            "APPROVE_REVERSAL",
+            "CANCEL_INSTRUCTION",
+            "PLACE_HOLD",
+            "CAPTURE_HOLD",
+            "RELEASE_HOLD",
             "POST_JOURNAL",
             "APPROVE_ADJUSTMENT",
-            "RELEASE_VAULT"
+            "RELEASE_VAULT",
+            "OPERATE_TILL",
+            "OPEN_TILL",
+            "CLOSE_TILL",
+            "OPEN_CASH_UNIT",
+            "CLOSE_CASH_UNIT",
+            "OPENING_CASH",
+            "CASH_DEPOSIT",
+            "CASH_WITHDRAWAL",
+            "DISBURSE_CASH",
+            "RECORD_CASH_COUNT",
+            "REVIEW_CASH_COUNT",
+            "AUTHORIZE_CASH_EXCEPTION"
+    );
+
+    private static final Set<String> OPERATIONAL_PAYMENT_OR_CASH_PURPOSES = Set.of(
+            "CORPORATE_PAYMENTS",
+            "CUSTOMER_PAYMENTS",
+            "PAYMENT_OPERATIONS",
+            "WIRE_PAYMENTS",
+            "BRANCH_CASH_OPERATIONS",
+            "BRANCH_OPS"
     );
 
     public static final Set<String> RESTRICTED_AML_PURPOSES = Set.of(
@@ -161,18 +203,58 @@ public final class AccessPolicy {
 
     private AccessPolicy() {}
 
+    /** Returns true only when {@code role} is an exact canonical ORG-1 role identifier. */
+    public static boolean isKnownRole(String role) {
+        return role != null && KNOWN_ROLES.contains(role);
+    }
+
+    /** Returns true if any role in {@code roles} is unknown or non-canonical. */
+    public static boolean hasUnknownRole(Set<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            return false;
+        }
+        for (String role : roles) {
+            if (!isKnownRole(role)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns true when {@code role} is a privileged non-payment/oversight/simulation role. */
+    public static boolean isPrivilegedNonPaymentRole(String role) {
+        return role != null && NON_PAYMENT_PRIVILEGED_ROLES.contains(role);
+    }
+
+    /** Returns true if any role in {@code roles} is prohibited from operational execution or mandate approval. */
+    public static boolean hasPrivilegedNonPaymentRole(Set<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            return false;
+        }
+        for (String role : roles) {
+            if (NON_PAYMENT_PRIVILEGED_ROLES.contains(role)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Checks whether assigning {@code candidateRole} conflicts with any of the person's active roles.
-     * Enforces EG03/EG05 separation between internal audit, external audit, oversight, platform admin and operations.
+     * Checks whether assigning {@code candidateRole} conflicts with any of the person's active/overlapping roles.
+     * Enforces EG03/EG05 separation between internal audit, external audit, privileged roles
+     * (admin, service operator, simulation controller, supervisor, simulated peer, auditors) and operational roles.
      */
     public static boolean hasRoleConflict(String candidateRole, Set<String> activeRoles) {
+        if (candidateRole == null || activeRoles == null || activeRoles.isEmpty()) {
+            return false;
+        }
         if ("EXTERNAL_AUDITOR".equals(candidateRole) && activeRoles.contains("INTERNAL_AUDITOR")) {
             return true;
         }
         if ("INTERNAL_AUDITOR".equals(candidateRole) && activeRoles.contains("EXTERNAL_AUDITOR")) {
             return true;
         }
-        if (AUDIT_AND_ASSURANCE_ROLES.contains(candidateRole)) {
+        if (NON_PAYMENT_PRIVILEGED_ROLES.contains(candidateRole)) {
             for (String existing : activeRoles) {
                 if (OPERATIONAL_EXECUTION_ROLES.contains(existing)) {
                     return true;
@@ -181,7 +263,7 @@ public final class AccessPolicy {
         }
         if (OPERATIONAL_EXECUTION_ROLES.contains(candidateRole)) {
             for (String existing : activeRoles) {
-                if (AUDIT_AND_ASSURANCE_ROLES.contains(existing)) {
+                if (NON_PAYMENT_PRIVILEGED_ROLES.contains(existing)) {
                     return true;
                 }
             }
@@ -189,18 +271,59 @@ public final class AccessPolicy {
         return false;
     }
 
+    /** Returns true if any pair of roles in {@code activeRoles} conflicts under ORG-1 separation rules. */
+    public static boolean hasAnyRoleConflict(Set<String> activeRoles) {
+        if (activeRoles == null || activeRoles.size() < 2) {
+            return false;
+        }
+        for (String role : activeRoles) {
+            if (hasRoleConflict(role, activeRoles)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns true when {@code action} or {@code purpose} represents a payment, mandate approval,
+     * journal posting, hold, reversal, wire, vault, till or cash operation prohibited for privileged roles.
+     */
+    public static boolean isPrivilegedProhibitedActionOrPurpose(String action, String purpose) {
+        String normalizedAction = action == null ? "" : action.trim().toUpperCase(Locale.ROOT);
+        String normalizedPurpose = purpose == null ? "" : purpose.trim().toUpperCase(Locale.ROOT);
+        if (PAYMENT_AND_APPROVAL_ACTIONS.contains(normalizedAction)
+                || OPERATIONAL_PAYMENT_OR_CASH_PURPOSES.contains(normalizedPurpose)) {
+            return true;
+        }
+        return normalizedAction.startsWith("APPROVE_")
+                || normalizedAction.startsWith("SUBMIT_")
+                || normalizedAction.startsWith("DISBURSE_")
+                || normalizedAction.startsWith("OPERATE_")
+                || normalizedAction.endsWith("_HOLD")
+                || normalizedAction.contains("TILL")
+                || normalizedAction.contains("CASH")
+                || normalizedAction.contains("VAULT")
+                || normalizedAction.contains("WIRE")
+                || normalizedAction.contains("PAYROLL")
+                || normalizedAction.contains("PAYMENT")
+                || normalizedAction.contains("TRANSFER")
+                || normalizedAction.contains("JOURNAL")
+                || normalizedAction.contains("REVERSAL");
+    }
+
     /**
      * Checks whether executing {@code action} with {@code purpose} is prohibited by any of the person's active roles.
      */
     public static boolean isActionProhibitedForRoles(String action, String purpose, Set<String> activeRoles) {
-        if (PAYMENT_AND_APPROVAL_ACTIONS.contains(action)) {
-            for (String role : activeRoles) {
-                if (NON_PAYMENT_PRIVILEGED_ROLES.contains(role)) {
-                    return true;
-                }
-            }
+        if (activeRoles == null || activeRoles.isEmpty()) {
+            return false;
         }
-        if (RESTRICTED_AML_PURPOSES.contains(purpose)) {
+        if (hasPrivilegedNonPaymentRole(activeRoles)
+                && isPrivilegedProhibitedActionOrPurpose(action, purpose)) {
+            return true;
+        }
+        String normalizedPurpose = purpose == null ? "" : purpose.trim().toUpperCase(Locale.ROOT);
+        if (RESTRICTED_AML_PURPOSES.contains(normalizedPurpose)) {
             for (String role : activeRoles) {
                 if (AML_PROHIBITED_ROLES.contains(role)) {
                     return true;

@@ -6,7 +6,7 @@ echo "D1 candidate · ORG-1 · EG04 EG07 EG09 · Accounting review pending"
 sha256sum acceptance/fixtures/payroll.json
 export BANK_DAY_STATE="$PWD/$EVIDENCE/day.properties"
 ./gradlew test --tests 'bank.accounts.*' --tests 'bank.payments.day.*' --rerun-tasks
-python3 acceptance/junit_evidence.py before bank.accounts.PayrollDayTest bank.payments.day.PaymentsAcceptanceTest bank.payments.day.PaymentsUnitTest
+python3 acceptance/junit_evidence.py before bank.accounts.AccountLifecycleAndIntegrationJdbcTest bank.accounts.TemplateGovernanceJdbcTest bank.accounts.PayrollDayTest bank.payments.day.PaymentsAcceptanceTest bank.payments.day.PaymentsUnitTest
 bank_stack restart
 BANK_DAY_REPLAY=yes ./gradlew test --tests 'bank.accounts.PayrollDayTest' --rerun-tasks
 python3 acceptance/junit_evidence.py after bank.accounts.PayrollDayTest
