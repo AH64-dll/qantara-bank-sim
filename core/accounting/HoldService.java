@@ -201,19 +201,28 @@ public final class HoldService {
             );
         }
 
+        boolean linkedInstruction = false;
         long netDepositDebit = 0;
         for (PostingLine line : basePostingRequest.lines()) {
             if (holdAccountId.equals(line.accountId()) && ("2010".equals(line.glCode()) || "2020".equals(line.glCode()))) {
+                if (autoOverdraftDraw && !"2010".equals(line.glCode())) {
+                    throw new AccountingException(AccountingException.ErrorCode.INVALID_REQUEST, "Only current deposits support overdraft draws");
+                }
                 netDepositDebit = line.side() == Side.D
                     ? MoneyMath.addExact(netDepositDebit, line.amount(), "netDepositDebit")
                     : MoneyMath.subtractExact(netDepositDebit, line.amount(), "netDepositDebit");
             }
             for (var detail : line.details()) {
+                if (detail.targetKind() == LineDetailRef.TargetKind.INSTRUCTION) linkedInstruction = true;
                 if (detail.targetKind() == LineDetailRef.TargetKind.INSTRUCTION
                         && !detail.targetId().equals(hold.instructionId())) {
                     throw new AccountingException(AccountingException.ErrorCode.INVALID_REQUEST, "Capture instruction mismatch");
                 }
             }
+        }
+        if (!linkedInstruction) {
+            throw new AccountingException(AccountingException.ErrorCode.MISSING_SUBSIDIARY_DETAIL,
+                "A capture must reference its hold instruction");
         }
         if (netDepositDebit != captureAmount) {
             throw new AccountingException(AccountingException.ErrorCode.INVALID_AMOUNT, "Capture must debit the held account by the captured amount");
@@ -236,56 +245,77 @@ public final class HoldService {
             throw new AccountingException(AccountingException.ErrorCode.HOLD_EXCEEDED, "Reserved balance underflow on capture");
         }
 
-        HoldRecord updatedHold = updateHold(
-            conn, run, holdId, newCaptured, newReleased, newState,
-            basePostingRequest.actor(), basePostingRequest.correlation()
-        );
-        updatePositionReserved(conn, run, holdAccountId, newReserved, basePostingRequest.actor(), basePostingRequest.correlation());
-
-        // Reflect the reduced reservation in our in-memory locked snapshot before posting.
-        AccountPosition updatedHoldPos = new AccountPosition(
-            holdPos.run(), holdPos.accountId(), holdPos.book(), holdPos.currency(),
-            holdPos.booked(), newReserved, holdPos.overdraftLimit(), holdPos.overdraftUtilized(),
-            holdPos.facilityId(), holdPos.lastSeq(), holdPos.version() + 1, holdPos.updatedAt()
-        );
-        lockedPositions.put(holdAccountId, updatedHoldPos);
-
-        PostingRequest effectiveRequest = basePostingRequest;
-        if (autoOverdraftDraw) {
-            if (netDepositDebit > 0L && updatedHoldPos.booked() < netDepositDebit) {
-                long shortfall = MoneyMath.subtractExact(netDepositDebit, updatedHoldPos.booked(), "overdraft shortfall");
-                if (updatedHoldPos.facilityId() == null || updatedHoldPos.overdraftLimit() == 0L) {
-                    throw new AccountingException(
-                        AccountingException.ErrorCode.INSUFFICIENT_FUNDS,
-                        "Insufficient deposit balance and no overdraft facility for hold capture"
-                    );
-                }
-                if (shortfall > updatedHoldPos.unusedOverdraft()) {
-                    throw new AccountingException(
-                        AccountingException.ErrorCode.OVERDRAFT_EXCEEDED,
-                        "Overdraft shortfall " + shortfall + " exceeds unused capacity " + updatedHoldPos.unusedOverdraft()
-                    );
-                }
-                List<PostingLine> augmented = new ArrayList<>(basePostingRequest.lines().size() + 2);
-                augmented.add(PostingLine.forGl(
-                    "1220", Book.CONV, overdraftBranchId, Side.D, shortfall, LineDetailRef.facility(updatedHoldPos.facilityId())
-                ));
-                augmented.add(PostingLine.forAccount(
-                    "2010", Book.CONV, overdraftBranchId, holdAccountId, Side.C, shortfall
-                ));
-                augmented.addAll(basePostingRequest.lines());
-                effectiveRequest = new PostingRequest(
-                    basePostingRequest.run(), basePostingRequest.effect(), basePostingRequest.kind(),
-                    basePostingRequest.rule(), basePostingRequest.periodId(), basePostingRequest.revisionId(),
-                    basePostingRequest.originalJournalId(), basePostingRequest.valueDate(),
-                    basePostingRequest.postedAt(), basePostingRequest.sourceRef(), basePostingRequest.currency(),
-                    basePostingRequest.actor(), basePostingRequest.correlation(), augmented
-                );
-            }
+        // A rejected posting must not consume any part of the reservation,
+        // even if a caller catches the error and commits unrelated work.
+        java.sql.Savepoint beforeCapture;
+        try {
+            beforeCapture = conn.setSavepoint();
+        } catch (SQLException ex) {
+            throw AccountingException.fromSql(ex, "create capture savepoint");
         }
+        try {
+            HoldRecord updatedHold = updateHold(
+                conn, run, holdId, newCaptured, newReleased, newState,
+                basePostingRequest.actor(), basePostingRequest.correlation()
+            );
+            updatePositionReserved(conn, run, holdAccountId, newReserved, basePostingRequest.actor(), basePostingRequest.correlation());
 
-        PostingResult posting = LedgerService.postInternal(conn, effectiveRequest, baseDigest, lockedPositions);
-        return new HoldRecord.CaptureResult(updatedHold, posting);
+            // Reflect the reduced reservation in our in-memory locked snapshot before posting.
+            AccountPosition updatedHoldPos = new AccountPosition(
+                holdPos.run(), holdPos.accountId(), holdPos.book(), holdPos.currency(),
+                holdPos.booked(), newReserved, holdPos.overdraftLimit(), holdPos.overdraftUtilized(),
+                holdPos.facilityId(), holdPos.lastSeq(), holdPos.version() + 1, holdPos.updatedAt()
+            );
+            lockedPositions.put(holdAccountId, updatedHoldPos);
+
+            PostingRequest effectiveRequest = basePostingRequest;
+            if (autoOverdraftDraw) {
+                if (netDepositDebit > 0L && updatedHoldPos.booked() < netDepositDebit) {
+                    long shortfall = MoneyMath.subtractExact(netDepositDebit, updatedHoldPos.booked(), "overdraft shortfall");
+                    if (updatedHoldPos.facilityId() == null || updatedHoldPos.overdraftLimit() == 0L) {
+                        throw new AccountingException(
+                            AccountingException.ErrorCode.INSUFFICIENT_FUNDS,
+                            "Insufficient deposit balance and no overdraft facility for hold capture"
+                        );
+                    }
+                    if (shortfall > updatedHoldPos.unusedOverdraft()) {
+                        throw new AccountingException(
+                            AccountingException.ErrorCode.OVERDRAFT_EXCEEDED,
+                            "Overdraft shortfall " + shortfall + " exceeds unused capacity " + updatedHoldPos.unusedOverdraft()
+                        );
+                    }
+                    List<PostingLine> augmented = new ArrayList<>(basePostingRequest.lines().size() + 2);
+                    augmented.add(PostingLine.forGl(
+                        "1220", Book.CONV, overdraftBranchId, Side.D, shortfall, LineDetailRef.facility(updatedHoldPos.facilityId())
+                    ));
+                    augmented.add(PostingLine.forAccount(
+                        "2010", Book.CONV, overdraftBranchId, holdAccountId, Side.C, shortfall
+                    ));
+                    augmented.addAll(basePostingRequest.lines());
+                    effectiveRequest = new PostingRequest(
+                        basePostingRequest.run(), basePostingRequest.effect(), basePostingRequest.kind(),
+                        basePostingRequest.rule(), basePostingRequest.periodId(), basePostingRequest.revisionId(),
+                        basePostingRequest.originalJournalId(), basePostingRequest.valueDate(),
+                        basePostingRequest.postedAt(), basePostingRequest.sourceRef(), basePostingRequest.currency(),
+                        basePostingRequest.actor(), basePostingRequest.correlation(), augmented
+                    );
+                }
+            }
+
+            PostingResult posting = LedgerService.postInternal(conn, effectiveRequest, baseDigest, lockedPositions);
+            conn.releaseSavepoint(beforeCapture);
+            return new HoldRecord.CaptureResult(updatedHold, posting);
+        } catch (RuntimeException | SQLException failure) {
+            try {
+                conn.rollback(beforeCapture);
+                conn.releaseSavepoint(beforeCapture);
+            } catch (SQLException rollback) {
+                rollback.addSuppressed(failure);
+                throw AccountingException.fromSql(rollback, "rollback capture");
+            }
+            if (failure instanceof RuntimeException original) throw original;
+            throw AccountingException.fromSql((SQLException) failure, "release capture savepoint");
+        }
     }
 
     /**

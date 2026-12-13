@@ -260,6 +260,24 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
                 assertThrows(AccountingException.class, () ->
                     HoldService.captureHold(conn, UUID.randomUUID(), h1.id(), 7_000L, false, cap70)).errorCode());
             assertEquals(10_000L, HoldService.getHold(conn, ctx.run(), h1.id()).orElseThrow().remaining());
+            for (boolean missing : List.of(true, false)) {
+                PostingRequest invalid = PostingRequest.ordinary(
+                    ctx.run(), "invalid-capture", "J05:v1", ctx.period().id(), ctx.period().businessDate(),
+                    AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(60), "invalid", ctx.actor(), UUID.randomUUID(),
+                    List.of(
+                        PostingLine.forAccount("2010", Book.CONV, ctx.branchA(), customer, Side.D, 7_000L),
+                        missing ? PostingLine.forCashUnit("1020", Book.CONV, ctx.branchA(), ctx.cashA(), Side.C, 7_000L)
+                                : PostingLine.forGl("2110", Book.CONV, ctx.branchA(), Side.C, 6_999L, LineDetailRef.instruction(instr1))
+                    )
+                );
+                var ex = assertThrows(AccountingException.class, () ->
+                    HoldService.captureHold(conn, ctx.run(), h1.id(), 7_000L, false, invalid));
+                assertEquals(missing ? AccountingException.ErrorCode.MISSING_SUBSIDIARY_DETAIL
+                    : AccountingException.ErrorCode.UNBALANCED_BOOK, ex.errorCode());
+                conn.commit();
+                assertEquals(10_000L, HoldService.getHold(conn, ctx.run(), h1.id()).orElseThrow().remaining());
+                assertEquals(10_000L, PositionService.getPosition(conn, ctx.run(), customer).orElseThrow().reserved());
+            }
             HoldRecord.CaptureResult capRes = HoldService.captureHold(conn, ctx.run(), h1.id(), 7_000L, false, cap70);
             conn.commit();
             assertFalse(capRes.posting().idempotentReplay());
