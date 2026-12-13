@@ -129,6 +129,7 @@ export function ApprovalPanel({
         </label>
         <input
           id="reviewer-decision-note"
+          disabled={review.state !== "PENDING_APPROVAL"}
           type="text"
           className="field__text-input"
           value={review.decisionNote}
@@ -195,6 +196,7 @@ export function ApprovalPanel({
             type="button"
             className="btn btn--sm"
             onClick={onSimulateRevisionBump}
+            disabled={review.state !== "PENDING_APPROVAL"}
             data-testid="bump-revision"
           >
             {t("approval.editRevision")}

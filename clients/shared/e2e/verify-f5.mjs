@@ -711,8 +711,18 @@ async function run() {
       (await page.getByTestId("c02-receipt-posting-ref").textContent())?.trim(),
       "post-19"
     );
-    assert.ok(await page.getByTestId("c02-amount").isDisabled());
-    assert.ok(await page.getByTestId("load-sample-en").isDisabled());
+    async function assertDecisionLocked(status) {
+      assert.equal(await page.getByTestId("approval-status-badge").getAttribute("data-status"), status);
+      for (const id of ["c02-amount", "load-sample-en", "c02-disconnect-btn", "bump-revision", "approve-btn", "reject-btn"]) {
+        assert.ok(await page.getByTestId(id).isDisabled(), id + " enabled after " + status);
+      }
+      assert.ok(await page.locator("#reviewer-decision-note").isDisabled());
+    }
+    await assertDecisionLocked("POSTED");
+    await page.goto(`${baseUrl}/?view=c02&lang=en`, { waitUntil: "networkidle" });
+    await page.getByTestId("switch-to-signatory").click();
+    await page.getByTestId("reject-btn").click();
+    await assertDecisionLocked("REJECTED");
     recordCheck("narrow-mobile-approval-and-dual-signatory-post", {
       viewport: "390x844",
       postingRef: "post-19"

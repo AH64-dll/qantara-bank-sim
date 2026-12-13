@@ -163,6 +163,7 @@ export function C02PayrollAndS02Review({
               onClick={() =>
                 setReview((prev) => ({ ...prev, disconnectedUncertain: true }))
               }
+              disabled={review.state !== "PENDING_APPROVAL"}
               data-testid="c02-disconnect-btn"
             >
               <Icon name="wifi-alert" size={16} />
