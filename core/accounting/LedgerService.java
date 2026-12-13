@@ -66,7 +66,8 @@ public final class LedgerService {
         Objects.requireNonNull(overdraftBranchId, "overdraftBranchId");
         ChartCatalog.requireActiveTransaction(conn);
 
-        String baseDigest = baseRequest.canonicalDigest();
+        String baseDigest = MoneyMath.sha256Hex("draw:v1|" + debitAccountId + "|" + overdraftBranchId
+                + "|" + baseRequest.canonicalDigest());
         acquireEffectLock(conn, baseRequest.run(), baseRequest.effect());
         Optional<PostingResult> replay = findExistingJournal(conn, baseRequest.run(), baseRequest.effect(), baseDigest);
         if (replay.isPresent()) {
@@ -88,6 +89,9 @@ public final class LedgerService {
         long netDepositDebit = 0L;
         for (PostingLine line : baseRequest.lines()) {
             if (debitAccountId.equals(line.accountId()) && ("2010".equals(line.glCode()) || "2020".equals(line.glCode()))) {
+                if (!"2010".equals(line.glCode()) || line.book() != Book.CONV) {
+                    throw new AccountingException(AccountingException.ErrorCode.INVALID_REQUEST, "Invalid overdraft account");
+                }
                 netDepositDebit = line.side() == Side.D
                     ? MoneyMath.addExact(netDepositDebit, line.amount(), "netDepositDebit")
                     : MoneyMath.subtractExact(netDepositDebit, line.amount(), "netDepositDebit");
@@ -317,6 +321,18 @@ public final class LedgerService {
             ));
         }
 
+        // Check the actual persisted dimensions before changing any position.
+        if (request.kind() == JournalKind.REVERSAL) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT ledger.verify_reversal(j) FROM ledger.journal j WHERE run = ? AND id = ?")) {
+                ps.setObject(1, request.run());
+                ps.setObject(2, journalId);
+                ps.execute();
+            } catch (SQLException ex) {
+                throw AccountingException.fromSql(ex, "post.verifyReversal");
+            }
+        }
+
         // 10. Persist updated positions atomically in ascending account order.
         if (!allAccounts.isEmpty()) {
             String updatePosSql = """
@@ -498,7 +514,10 @@ public final class LedgerService {
         Objects.requireNonNull(settlementRequest, "settlementRequest");
         ChartCatalog.requireActiveTransaction(conn);
 
-        String digest = settlementRequest.canonicalDigest();
+        if (!run.equals(settlementRequest.run()) || settlementRequest.kind() != JournalKind.ORDINARY) {
+            throw new AccountingException(AccountingException.ErrorCode.INVALID_REQUEST, "Invalid settlement scope");
+        }
+        String digest = MoneyMath.sha256Hex("settle:v1|" + pairId + "|" + settlementRequest.canonicalDigest());
         acquireEffectLock(conn, run, settlementRequest.effect());
         Optional<PostingResult> replay = findExistingJournal(conn, run, settlementRequest.effect(), digest);
         if (replay.isPresent()) {
@@ -532,6 +551,19 @@ public final class LedgerService {
             );
         }
 
+        int payable = 0, receivable = 0;
+        for (PostingLine line : settlementRequest.lines()) {
+            if (!Set.of("2120", "1120").contains(line.glCode())) continue;
+            if (line.amount() != pair.amount() || !line.details().contains(LineDetailRef.pair(pairId))) {
+                throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Wrong pair or amount");
+            }
+            if ("2120".equals(line.glCode()) && line.side() == Side.D && line.book() == pair.sourceBook()) payable++;
+            else if ("1120".equals(line.glCode()) && line.side() == Side.C && line.book() == pair.destinationBook()) receivable++;
+            else throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Wrong settlement direction");
+        }
+        if (payable != 1 || receivable != 1) {
+            throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Missing settlement legs");
+        }
         PostingResult result = postInternal(conn, settlementRequest, digest, null);
 
         String updateSql = """

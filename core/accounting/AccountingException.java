@@ -1,6 +1,7 @@
 package bank.accounting;
 
 import java.sql.SQLException;
+import java.util.Locale;
 import java.util.Objects;
 
 public final class AccountingException extends RuntimeException {
@@ -70,6 +71,18 @@ public final class AccountingException extends RuntimeException {
             );
         }
         String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        if ("23505".equals(state) && isConcurrentEffectConflict(context, msg)) {
+            SQLException retryable = new SQLException(
+                context + ": concurrent effect conflict under snapshot isolation; retry with original key",
+                "40001",
+                ex
+            );
+            return new AccountingException(
+                ErrorCode.SERIALIZATION_FAILURE,
+                context + ": concurrent effect conflict; retry with original key",
+                retryable
+            );
+        }
         if ("55000".equals(state)) {
             if (msg.contains("SEALED") || msg.contains("CLOSING")) {
                 return new AccountingException(ErrorCode.PERIOD_CLOSED, context + ": period is closed", ex);
@@ -80,22 +93,34 @@ public final class AccountingException extends RuntimeException {
             return new AccountingException(ErrorCode.IMMUTABLE_LEDGER, context + ": ledger record is immutable", ex);
         }
         if ("23514".equals(state)) {
-            if (msg.contains("unbalanced")) {
+            String lower = msg.toLowerCase(Locale.ROOT);
+            if (lower.contains("unbalanced")) {
                 return new AccountingException(ErrorCode.UNBALANCED_BOOK, context + ": unbalanced book", ex);
             }
-            if (msg.contains("missing required subsidiary")) {
+            if (lower.contains("missing required subsidiary")) {
                 return new AccountingException(ErrorCode.MISSING_SUBSIDIARY_DETAIL, context + ": missing subsidiary detail", ex);
             }
-            if (msg.contains("reciprocal pair")) {
+            if (lower.contains("reciprocal pair")) {
                 return new AccountingException(ErrorCode.RECIPROCAL_MISMATCH, context + ": reciprocal pair mismatch", ex);
             }
-            if (msg.contains("Cumulative reversals")) {
-                return new AccountingException(ErrorCode.REVERSAL_EXCEEDED, context + ": reversal exceeds original", ex);
+            if (lower.contains("reverse a reversal")) {
+                return new AccountingException(ErrorCode.INVALID_REQUEST, context + ": cannot reverse a reversal journal", ex);
             }
-            if (msg.contains("not eligible") || msg.contains("Unlisted GL") || msg.contains("not active")) {
+            if (lower.contains("cumulative reversals") || lower.contains("reversal exceeds or diverges")) {
+                return new AccountingException(ErrorCode.REVERSAL_EXCEEDED, context + ": reversal exceeds or diverges from original", ex);
+            }
+            if (lower.contains("not eligible") || lower.contains("unlisted gl") || lower.contains("not active")) {
                 return new AccountingException(ErrorCode.CHART_INELIGIBLE, context + ": chart eligibility violated", ex);
             }
         }
         return new AccountingException(ErrorCode.DATABASE_ERROR, context + ": database constraint or execution error (" + state + ")", ex);
+    }
+
+    private static boolean isConcurrentEffectConflict(String context, String msg) {
+        if ("insertJournal".equals(context)) {
+            return true;
+        }
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("journal_run_effect_key") || lower.contains("journal_pkey");
     }
 }

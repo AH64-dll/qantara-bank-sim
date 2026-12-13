@@ -155,6 +155,10 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
             assertFalse(res80.idempotentReplay());
 
             // Retry same baseRequest idempotently after commit
+            assertEquals(AccountingException.ErrorCode.EFFECT_CONFLICT,
+                assertThrows(AccountingException.class, () -> LedgerService.post(conn, spend80)).errorCode());
+            assertThrows(AccountingException.class, () ->
+                LedgerService.postWithOverdraftDraw(conn, spend80, customer, ctx.branchB()));
             PostingResult replay80 = LedgerService.postWithOverdraftDraw(conn, spend80, customer, ctx.branchA());
             conn.commit();
             assertTrue(replay80.idempotentReplay());
@@ -456,7 +460,13 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
                     PostingLine.forGl("1120", Book.ISL, ctx.branchB(), Side.C, 30_000L, LineDetailRef.pair(pairId))
                 )
             );
+            assertEquals(AccountingException.ErrorCode.EFFECT_CONFLICT,
+                assertThrows(AccountingException.class, () ->
+                    LedgerService.settleReciprocalPair(conn, ctx.run(), pairId, openXbook)).errorCode());
             LedgerService.settleReciprocalPair(conn, ctx.run(), pairId, settleXbook);
+            assertTrue(LedgerService.settleReciprocalPair(conn, ctx.run(), pairId, settleXbook).idempotentReplay());
+            assertThrows(AccountingException.class, () ->
+                LedgerService.settleReciprocalPair(conn, ctx.run(), UUID.randomUUID(), settleXbook));
             conn.commit();
 
             // Adversarial: unmatched reciprocal pair (only 2120 leg without 1120) must fail at DB commit
@@ -484,7 +494,8 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
             conn.commit();
 
             // Reversing to an unrelated cash unit cannot pass just because totals match.
-            LedgerService.post(conn, new PostingRequest(
+            assertEquals(AccountingException.ErrorCode.REVERSAL_EXCEEDED,
+                assertThrows(AccountingException.class, () -> LedgerService.post(conn, new PostingRequest(
                 ctx.run(), "rev-wrong-unit", JournalKind.REVERSAL, "J02:v1", ctx.period().id(), null, origPayId,
                 ctx.period().businessDate(), AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(89), "wrong-unit",
                 "EGP", ctx.actor(), UUID.randomUUID(),
@@ -492,8 +503,7 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
                     PostingLine.forCashUnit("1020", Book.CONV, ctx.branchA(), UUID.randomUUID(), Side.D, 6_000L),
                     PostingLine.forAccount("2010", Book.CONV, ctx.branchA(), convAcct, Side.C, 6_000L)
                 )
-            ));
-            assertEquals("23514", assertThrows(java.sql.SQLException.class, conn::commit).getSQLState());
+            ))).errorCode());
             conn.rollback();
             // Partial reversal 6,000 succeeds
             LedgerService.post(conn, new PostingRequest(
@@ -580,6 +590,10 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
             );
             conn.commit();
 
+            assertThrows(AccountingException.class, () -> PeriodService.closeAndSealPeriod(
+                conn, ctx.run(), ctx.period().id(), List.of(Book.CONV),
+                AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(3999), ctx.actor(), UUID.randomUUID()));
+            conn.rollback();
             PeriodRecord.CloseReport report1 = PeriodService.closeAndSealPeriod(
                 conn, ctx.run(), ctx.period().id(), List.of(Book.CONV, Book.ISL),
                 AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(4000), ctx.actor(), UUID.randomUUID()
@@ -588,6 +602,19 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
             assertEquals(PeriodState.SEALED, report1.sealedPeriod().state());
             assertEquals(8, report1.steps().size());
 
+            PositionService.createPosition(conn, ctx.run(), UUID.randomUUID(), Book.CONV, 0L, null, ctx.actor(), ctx.correlation());
+            conn.commit();
+            LedgerService.post(conn, PostingRequest.ordinary(
+                ctx.run(), "next-day-deposit", "J02:v1", rolled.nextOpenPeriod().id(), rolled.nextOpenPeriod().businessDate(),
+                AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(86400), "next-day", ctx.actor(), UUID.randomUUID(),
+                List.of(PostingLine.forCashUnit("1020", Book.CONV, ctx.branchA(), ctx.cashA(), Side.D, 500L),
+                        PostingLine.forAccount("2010", Book.CONV, ctx.branchA(), convAcct, Side.C, 500L))));
+            conn.commit();
+            try (var update = conn.prepareStatement("UPDATE ledger.close_step SET digest = digest WHERE run = ?")) {
+                update.setObject(1, ctx.run());
+                assertEquals("55000", assertThrows(java.sql.SQLException.class, update::executeUpdate).getSQLState());
+            }
+            conn.rollback();
             // Re-running closeAndSealPeriod after seal is idempotent with identical consolidated digest
             PeriodRecord.CloseReport report2 = PeriodService.closeAndSealPeriod(
                 conn, ctx.run(), ctx.period().id(), List.of(Book.CONV, Book.ISL),
