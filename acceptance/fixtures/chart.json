@@ -1,0 +1,352 @@
+[
+  {
+    "code": "1010",
+    "name": "Vault cash",
+    "normal": "D",
+    "book": "B",
+    "detail": "Vault and count"
+  },
+  {
+    "code": "1020",
+    "name": "Teller cash",
+    "normal": "D",
+    "book": "B",
+    "detail": "Till shift"
+  },
+  {
+    "code": "1030",
+    "name": "ATM cash",
+    "normal": "D",
+    "book": "B",
+    "detail": "Terminal and cassette"
+  },
+  {
+    "code": "1040",
+    "name": "Cash in transit",
+    "normal": "D",
+    "book": "B",
+    "detail": "Custody transfer"
+  },
+  {
+    "code": "1100",
+    "name": "Simulated central settlement balance",
+    "normal": "D",
+    "book": "B",
+    "detail": "Settlement statement"
+  },
+  {
+    "code": "1110",
+    "name": "Incoming clearing receivable",
+    "normal": "D",
+    "book": "B",
+    "detail": "Peer instruction"
+  },
+  {
+    "code": "1120",
+    "name": "Due from other book",
+    "normal": "D",
+    "book": "B",
+    "detail": "Reciprocal pair"
+  },
+  {
+    "code": "1130",
+    "name": "Peer placement principal",
+    "normal": "D",
+    "book": "C",
+    "detail": "Deal"
+  },
+  {
+    "code": "1140",
+    "name": "Securities at simulated cost",
+    "normal": "D",
+    "book": "C",
+    "detail": "Lot"
+  },
+  {
+    "code": "1150",
+    "name": "Treasury income accrued",
+    "normal": "D",
+    "book": "C",
+    "detail": "Lot or deal"
+  },
+  {
+    "code": "1200",
+    "name": "Consumer loan principal",
+    "normal": "D",
+    "book": "C",
+    "detail": "Loan"
+  },
+  {
+    "code": "1210",
+    "name": "Business loan principal",
+    "normal": "D",
+    "book": "C",
+    "detail": "Loan"
+  },
+  {
+    "code": "1220",
+    "name": "Overdraft utilized",
+    "normal": "D",
+    "book": "C",
+    "detail": "Facility"
+  },
+  {
+    "code": "1230",
+    "name": "Revolving card principal",
+    "normal": "D",
+    "book": "C",
+    "detail": "Facility"
+  },
+  {
+    "code": "1240",
+    "name": "Interest receivable",
+    "normal": "D",
+    "book": "C",
+    "detail": "Credit contract"
+  },
+  {
+    "code": "1290",
+    "name": "Credit loss allowance",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Exposure and model version"
+  },
+  {
+    "code": "1300",
+    "name": "Goods held for Murabaha",
+    "normal": "D",
+    "book": "I",
+    "detail": "Asset"
+  },
+  {
+    "code": "1310",
+    "name": "Gross sale receivable",
+    "normal": "D",
+    "book": "I",
+    "detail": "Sale"
+  },
+  {
+    "code": "1320",
+    "name": "Deferred sale profit",
+    "normal": "Cr",
+    "book": "I",
+    "detail": "Sale"
+  },
+  {
+    "code": "1400",
+    "name": "Equipment cost",
+    "normal": "D",
+    "book": "B",
+    "detail": "Asset"
+  },
+  {
+    "code": "1410",
+    "name": "Accumulated depreciation",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Asset"
+  },
+  {
+    "code": "1500",
+    "name": "Confirmed recoverable difference",
+    "normal": "D",
+    "book": "B",
+    "detail": "Reviewed case"
+  },
+  {
+    "code": "2010",
+    "name": "Current account deposits",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Customer account"
+  },
+  {
+    "code": "2020",
+    "name": "Savings deposits",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Customer account"
+  },
+  {
+    "code": "2030",
+    "name": "Term deposits",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Contract"
+  },
+  {
+    "code": "2040",
+    "name": "Deposit interest payable",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Contract"
+  },
+  {
+    "code": "2100",
+    "name": "Outgoing clearing payable",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Peer instruction"
+  },
+  {
+    "code": "2110",
+    "name": "Card clearing payable",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Capture"
+  },
+  {
+    "code": "2120",
+    "name": "Due to other book",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Reciprocal pair"
+  },
+  {
+    "code": "2130",
+    "name": "Pending or unallocated incoming funds",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Peer instruction or cash exception case"
+  },
+  {
+    "code": "2200",
+    "name": "Secured interbank borrowing",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Deal and pledge"
+  },
+  {
+    "code": "2210",
+    "name": "Funding cost payable",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Deal"
+  },
+  {
+    "code": "2300",
+    "name": "Operating payables",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Invoice or payroll"
+  },
+  {
+    "code": "2310",
+    "name": "Simulated tax payable",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Assessment"
+  },
+  {
+    "code": "3010",
+    "name": "Paid-in capital",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Opening allocation"
+  },
+  {
+    "code": "3020",
+    "name": "Retained earnings or deficit",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Closed year"
+  },
+  {
+    "code": "3030",
+    "name": "Appropriated reserves",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Resolution"
+  },
+  {
+    "code": "4010",
+    "name": "Credit interest income",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Contract"
+  },
+  {
+    "code": "4020",
+    "name": "Treasury yield",
+    "normal": "Cr",
+    "book": "C",
+    "detail": "Deal or lot"
+  },
+  {
+    "code": "4030",
+    "name": "Earned sale profit",
+    "normal": "Cr",
+    "book": "I",
+    "detail": "Sale"
+  },
+  {
+    "code": "4040",
+    "name": "Service fee income",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Priced event"
+  },
+  {
+    "code": "4050",
+    "name": "Recovery income",
+    "normal": "Cr",
+    "book": "B",
+    "detail": "Prior write-off"
+  },
+  {
+    "code": "5010",
+    "name": "Deposit interest expense",
+    "normal": "D",
+    "book": "C",
+    "detail": "Deposit contract"
+  },
+  {
+    "code": "5020",
+    "name": "Wholesale funding expense",
+    "normal": "D",
+    "book": "C",
+    "detail": "Deal"
+  },
+  {
+    "code": "5030",
+    "name": "Credit loss expense",
+    "normal": "D",
+    "book": "B",
+    "detail": "Model run"
+  },
+  {
+    "code": "5040",
+    "name": "Staff cost",
+    "normal": "D",
+    "book": "B",
+    "detail": "Payroll"
+  },
+  {
+    "code": "5050",
+    "name": "Operating cost",
+    "normal": "D",
+    "book": "B",
+    "detail": "Invoice"
+  },
+  {
+    "code": "5060",
+    "name": "Depreciation",
+    "normal": "D",
+    "book": "B",
+    "detail": "Asset"
+  },
+  {
+    "code": "5070",
+    "name": "Simulated tax expense",
+    "normal": "D",
+    "book": "B",
+    "detail": "Assessment"
+  },
+  {
+    "code": "5080",
+    "name": "Approved cash loss",
+    "normal": "D",
+    "book": "B",
+    "detail": "Case"
+  }
+]

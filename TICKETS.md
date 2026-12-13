@@ -1,10 +1,10 @@
 # Agent execution cards v1
 
-Each card combines its row in both tables with the shared contract below. [ROADMAP.md](ROADMAP.md) defines milestones. [AGENTS.md](AGENTS.md) assigns editors. All paths are relative to the workspace and are future write boundaries. No implementation is present.
+Each card combines its row in both tables with the shared contract below. [ROADMAP.md](ROADMAP.md) defines milestones. [AGENTS.md](AGENTS.md) assigns editors. Paths are relative to the workspace. See [developer setup](README.md) for available suites.
 
 **Shared contract.** Use API v1, schema v1, ORG-1 and the pinned chart and scenario revisions. Inputs are synthetic. Exclude real adapters, edits outside assigned paths and later milestones. Record the build digest, environment, fixture version, expected versus actual results, failures, skipped checks and recovery proof under `evidence/<ID>/<run>/`. Reviewers independently reproduce outcomes. A failed check holds the dependent ticket. Never delete journal history during rollback.
 
-**Planned command.** F0 creates `./verify`. Run `./verify <ID>` from the root for each row, for example `./verify F2`. QA owns `acceptance/<ID>/` separately from implementation. Each command must fail on missing suites or failed assertions, describe missing prerequisites and distinguish unprovisioned environments from passes. Shared CI registration belongs to the integration lead. These commands cannot run before bootstrap.
+**Verification.** F0 provides `./verify`. Run `./verify <ID>` from the root for each row, for example `./verify F2`. QA owns `acceptance/<ID>/` separately from implementation. Each command must fail on missing suites or failed assertions, describe missing prerequisites and distinguish unprovisioned environments from passes. Shared CI registration belongs to the integration lead.
 
 ## Assignments
 

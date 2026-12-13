@@ -1,0 +1,11 @@
+.gradle/
+build/
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+**/__pycache__/
+*.class
+.local/
+evidence/*/*/

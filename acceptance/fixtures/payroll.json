@@ -1,0 +1,90 @@
+{
+  "fixture": "payroll",
+  "currency": "EGP",
+  "unit": "piastres",
+  "sourceReferences": [
+    "LEDGER.md#golden-payroll-fixture",
+    "CHART.md#independent-checks",
+    "TICKETS.md F2 row and D1 row"
+  ],
+  "events": [
+    {
+      "name": "opening",
+      "sequence": 1,
+      "debit": {
+        "gl": "1020",
+        "label": "Branch B cash"
+      },
+      "credit": {
+        "gl": "3010",
+        "label": "Capital"
+      },
+      "amountPiastres": "500000"
+    },
+    {
+      "name": "deposit",
+      "sequence": 2,
+      "debit": {
+        "gl": "1020",
+        "label": "Branch A cash"
+      },
+      "credit": {
+        "gl": "2010",
+        "label": "Company deposit"
+      },
+      "amountPiastres": "1000000"
+    },
+    {
+      "name": "approvedPayroll",
+      "sequence": 3,
+      "debit": {
+        "gl": "2010",
+        "label": "Company deposit"
+      },
+      "credit": {
+        "gl": "2010",
+        "label": "Employee deposit"
+      },
+      "amountPiastres": "300000"
+    },
+    {
+      "name": "withdrawal",
+      "sequence": 4,
+      "debit": {
+        "gl": "2010",
+        "label": "Employee deposit"
+      },
+      "credit": {
+        "gl": "1020",
+        "label": "Branch B cash"
+      },
+      "amountPiastres": "50000"
+    }
+  ],
+  "nonPostingEvents": [
+    {
+      "name": "submission",
+      "postedAmountPiastres": "0"
+    },
+    {
+      "name": "rejectedSelfApproval",
+      "postedAmountPiastres": "0"
+    }
+  ],
+  "cashCountShortageAtBranchB": {
+    "bookCashBPiastres": "450000",
+    "countedCashBPiastres": "445000",
+    "shortagePiastres": "5000",
+    "sourceReference": "LEDGER.md#golden-payroll-fixture"
+  },
+  "closing": {
+    "company": "700000",
+    "employee": "250000",
+    "cashA": "1000000",
+    "cashB": "450000",
+    "capital": "500000",
+    "totalCash": "1450000",
+    "grossDebits": "1850000",
+    "grossCredits": "1850000"
+  }
+}

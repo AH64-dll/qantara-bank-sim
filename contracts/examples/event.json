@@ -1,0 +1,11 @@
+{
+  "eventId": "evt-31",
+  "type": "payment.posted.v1",
+  "simulationId": "run-7",
+  "aggregateId": "pay-42",
+  "version": 2,
+  "correlationId": "req-8",
+  "postingId": "post-19",
+  "occurredAt": "2026-03-01T08:00:00Z",
+  "businessDate": "2026-03-01"
+}

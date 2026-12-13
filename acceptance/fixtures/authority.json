@@ -1,0 +1,152 @@
+[
+  {
+    "Role and scope": "Registrar and board secretary",
+    "Permitted work": "Prepare registers, meeting packs and appointment records",
+    "Independent decision or prohibition": "Eligible members vote, secretary cannot invent votes"
+  },
+  {
+    "Role and scope": "Director or committee member",
+    "Permitted work": "Read assigned materials and vote on eligible items",
+    "Independent decision or prohibition": "Require configured quorum after recusals and the proper mandate"
+  },
+  {
+    "Role and scope": "CEO and business heads",
+    "Permitted work": "Propose plans and view authorized aggregates",
+    "Independent decision or prohibition": "Board approves reserved matters, no blanket customer access"
+  },
+  {
+    "Role and scope": "HR officer and regional manager",
+    "Permitted work": "Record assignments and propose branch coverage",
+    "Independent decision or prohibition": "Unit owner approves access separately"
+  },
+  {
+    "Role and scope": "Relationship or service officer",
+    "Permitted work": "Collect synthetic onboarding evidence and propose accounts",
+    "Independent decision or prohibition": "Independent identity reviewer confirms owners and eligibility"
+  },
+  {
+    "Role and scope": "Identity reviewer",
+    "Permitted work": "Resolve beneficial owners, verify mandates and review onboarding",
+    "Independent decision or prohibition": "Escalate unresolved risk, no approval of own submissions"
+  },
+  {
+    "Role and scope": "Product manager",
+    "Permitted work": "Draft terms, schedules and eligibility by book",
+    "Independent decision or prohibition": "Finance approves mappings and independent Islamic review applies under EG12"
+  },
+  {
+    "Role and scope": "Loan officer",
+    "Permitted work": "Prepare exposure, collateral and credit file",
+    "Independent decision or prohibition": "Underwriter and delegated credit authority decide separately"
+  },
+  {
+    "Role and scope": "Underwriter and credit authority",
+    "Permitted work": "Assess related parties, record recommendation and decision",
+    "Independent decision or prohibition": "Different people recommend and approve. Stop restricted insider cases under EG04"
+  },
+  {
+    "Role and scope": "Collections officer",
+    "Permitted work": "Record arrears contact and propose restructuring",
+    "Independent decision or prohibition": "Credit authority approves changes, controller approves write-offs"
+  },
+  {
+    "Role and scope": "Teller",
+    "Permitted work": "Operate assigned open till and process authorized cash requests",
+    "Independent decision or prohibition": "Head teller checks exceptions. No own discrepancy clearance"
+  },
+  {
+    "Role and scope": "Head teller and vault custodian",
+    "Permitted work": "Count cash, propose replenishment and witness movements",
+    "Independent decision or prohibition": "Two distinct custodians attest and branch manager authorizes vault release"
+  },
+  {
+    "Role and scope": "Branch manager",
+    "Permitted work": "Assign shifts and review cash variances",
+    "Independent decision or prohibition": "Controller separately approves financial adjustments"
+  },
+  {
+    "Role and scope": "Payment operator and settlement reviewer",
+    "Permitted work": "Trace instructions, compare statements and propose returns",
+    "Independent decision or prohibition": "Independent reviewer authorizes eligible returns, never clear an unknown outcome manually"
+  },
+  {
+    "Role and scope": "Card and dispute officer",
+    "Permitted work": "Apply permitted restrictions and investigate captures",
+    "Independent decision or prohibition": "Separate operations approver authorizes refunds"
+  },
+  {
+    "Role and scope": "Support and customer rights officers",
+    "Permitted work": "Log complaints, issue references and deliver responses",
+    "Independent decision or prohibition": "Different reviewer handles objections. No AML case access"
+  },
+  {
+    "Role and scope": "Treasury dealer",
+    "Permitted work": "Propose funding, securities and collateral allocations",
+    "Independent decision or prohibition": "Treasury reviewer checks available assets, book and limits before execution"
+  },
+  {
+    "Role and scope": "Finance accountant",
+    "Permitted work": "Prepare reconciliations, close steps, filings and corrections",
+    "Independent decision or prohibition": "Controller approves independent evidence, adjustments and release versions"
+  },
+  {
+    "Role and scope": "Risk analyst and head of risk",
+    "Permitted work": "Monitor exposures and escalate breaches to Risk Committee",
+    "Independent decision or prohibition": "Cannot originate the exposures under review or alter board limits"
+  },
+  {
+    "Role and scope": "Compliance officer and head",
+    "Permitted work": "Assess assigned controls and report to Audit Committee",
+    "Independent decision or prohibition": "No suppression by executive management"
+  },
+  {
+    "Role and scope": "AML investigator and reporting officer",
+    "Permitted work": "Investigate assigned cases and prepare restricted reports",
+    "Independent decision or prohibition": "Separate officer releases only to simulated intelligence queue"
+  },
+  {
+    "Role and scope": "Legal or privacy reviewer",
+    "Permitted work": "Review exceptional disclosure grounds, scope and expiry",
+    "Independent decision or prohibition": "Separate authorized custodian releases approved subset only"
+  },
+  {
+    "Role and scope": "Internal auditor",
+    "Permitted work": "Inspect assigned evidence and record independent retests",
+    "Independent decision or prohibition": "Cannot repair or close own operational exception"
+  },
+  {
+    "Role and scope": "External auditor",
+    "Permitted work": "Inspect released work papers and report findings independently",
+    "Independent decision or prohibition": "Reject shareholder conflicts and duplicate auditor identities"
+  },
+  {
+    "Role and scope": "Access administrator and service operator",
+    "Permitted work": "Apply approved grants or manage deployment health respectively",
+    "Independent decision or prohibition": "No transaction decisions or unrestricted case data"
+  },
+  {
+    "Role and scope": "Individual customer",
+    "Permitted work": "Manage own authorized accounts and instructions",
+    "Independent decision or prohibition": "No other customer's data"
+  },
+  {
+    "Role and scope": "Company administrator, preparer and signatory",
+    "Permitted work": "Propose mandates, prepare batches and authorize under verified mandates respectively",
+    "Independent decision or prohibition": "Independent mandate verification and no self-approval"
+  },
+  {
+    "Role and scope": "Supervisor",
+    "Permitted work": "Inspect released filings, request explanations and retest actions",
+    "Independent decision or prohibition": "No customer payments or unrestricted banking console"
+  },
+  {
+    "Role and scope": "Simulated peers, settlement and intelligence actors",
+    "Permitted work": "Respond to assigned messages within their own institution",
+    "Independent decision or prohibition": "No bank book access or authority to approve customer instructions"
+  },
+  {
+    "Role and scope": "Simulation controller",
+    "Permitted work": "Seed approved fixtures, schedule shocks and compare outcomes",
+    "Independent decision or prohibition": "Cannot directly change balances or approve actor requests"
+  }
+]

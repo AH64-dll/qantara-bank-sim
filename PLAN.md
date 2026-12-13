@@ -2,7 +2,7 @@
 
 ## Confirmed direction
 
-Build a deployed, multi-user Egyptian bank simulation with real-time transactions in Egyptian pounds (EGP). Cover individuals, small and medium businesses, large companies, bank personnel and oversight teams. Model the institution and its daily operations as well as customer channels. This document plans future agent work. Implementation has not started.
+Build a deployed, multi-user Egyptian bank simulation with real-time transactions in Egyptian pounds (EGP). Cover individuals, small and medium businesses, large companies, bank personnel and oversight teams. Model the institution and its daily operations as well as customer channels. See [developer setup](README.md) for the implementation and local verification commands.
 
 Full institutional depth is confirmed. Double-entry accounting, liquidity, treasury, settlement, risk, daily closing, financial reporting and simulated economic activity are required for release.
 

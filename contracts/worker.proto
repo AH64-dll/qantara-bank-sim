@@ -1,0 +1,33 @@
+syntax = "proto3";
+package bank.worker.v1;
+option java_multiple_files = true;
+option java_package = "bank.worker.v1";
+option go_package = "bank/simulation/worker/v1";
+
+service WorkerControl {
+  rpc StartRun(RunCommand) returns (RunStatus);
+  rpc PauseRun(RunCommand) returns (RunStatus);
+  rpc ResumeRun(RunCommand) returns (RunStatus);
+  rpc GetRunStatus(RunCommand) returns (RunStatus);
+}
+// Check the command ID against prior results before checking the version.
+message RunCommand {
+  string run_id = 1;
+  string command_id = 2;
+  uint64 expected_run_version = 3;
+}
+message RunStatus {
+  string run_id = 1;
+  uint64 version = 2;
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    RUNNING = 1;
+    DRAINING = 2;
+    PAUSED = 3;
+    COMPLETED = 4;
+    FAILED = 5;
+  }
+  State state = 3;
+  uint64 committed_ordinal = 4;
+  string checkpoint_ref = 5;
+}

@@ -1,0 +1,14 @@
+{
+  "clientInstructionId": "corp-payroll-007",
+  "debitAccountId": "company-a",
+  "items": [
+    {
+      "itemId": "salary-01",
+      "creditAccountId": "employee-b",
+      "amount": {
+        "currency": "EGP",
+        "piastres": "300000"
+      }
+    }
+  ]
+}

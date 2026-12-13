@@ -1,0 +1,303 @@
+[
+  {
+    "name": "payroll-piastres-valid-1",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "1",
+    "valid": true
+  },
+  {
+    "name": "payroll-piastres-valid-300000",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "300000",
+    "valid": true
+  },
+  {
+    "name": "payroll-piastres-valid-9007199254740993",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "9007199254740993",
+    "valid": true
+  },
+  {
+    "name": "payroll-piastres-valid-int64-max",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "9223372036854775807",
+    "valid": true
+  },
+  {
+    "name": "payroll-piastres-invalid-zero",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "0",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-negative",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "-1",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-json-number",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": 300000,
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-fractional-string",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "12.50",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-fractional-number",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": 12.5,
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-leading-whitespace",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": " 300000",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-trailing-whitespace",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "300000 ",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-newline",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "300000\n",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-exponent",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "3e5",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-localized-digits",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "٣٠٠٠٠٠",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-leading-zero",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "0300000",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-overflow-int64-max-plus-one",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "9223372036854775808",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-empty",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": "",
+    "valid": false
+  },
+  {
+    "name": "payroll-piastres-invalid-null",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "piastres"],
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "payroll-currency-valid-egp",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "currency"],
+    "value": "EGP",
+    "valid": true
+  },
+  {
+    "name": "payroll-currency-invalid-usd",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "currency"],
+    "value": "USD",
+    "valid": false
+  },
+  {
+    "name": "payroll-currency-invalid-empty",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "currency"],
+    "value": "",
+    "valid": false
+  },
+  {
+    "name": "payroll-currency-invalid-null",
+    "fixture": "payroll",
+    "path": ["items", "0", "amount", "currency"],
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "payroll-items-invalid-empty",
+    "fixture": "payroll",
+    "path": ["items"],
+    "value": [],
+    "valid": false
+  },
+  {
+    "name": "event-type-valid-payment-posted-v1",
+    "fixture": "event",
+    "path": ["type"],
+    "value": "payment.posted.v1",
+    "valid": true
+  },
+  {
+    "name": "event-type-invalid-payment-posted-v2",
+    "fixture": "event",
+    "path": ["type"],
+    "value": "payment.posted.v2",
+    "valid": false
+  },
+  {
+    "name": "event-type-invalid-unknown",
+    "fixture": "event",
+    "path": ["type"],
+    "value": "event.unknown.v1",
+    "valid": false
+  },
+  {
+    "name": "event-version-valid-1",
+    "fixture": "event",
+    "path": ["version"],
+    "value": 1,
+    "valid": true
+  },
+  {
+    "name": "event-version-invalid-zero",
+    "fixture": "event",
+    "path": ["version"],
+    "value": 0,
+    "valid": false
+  },
+  {
+    "name": "event-version-invalid-negative",
+    "fixture": "event",
+    "path": ["version"],
+    "value": -1,
+    "valid": false
+  },
+  {
+    "name": "event-version-invalid-string",
+    "fixture": "event",
+    "path": ["version"],
+    "value": "2",
+    "valid": false
+  },
+  {
+    "name": "event-version-invalid-fractional",
+    "fixture": "event",
+    "path": ["version"],
+    "value": 2.5,
+    "valid": false
+  },
+  {
+    "name": "event-version-invalid-null",
+    "fixture": "event",
+    "path": ["version"],
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "event-business-date-valid-2026-03-01",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-03-01",
+    "valid": true
+  },
+  {
+    "name": "event-business-date-valid-leap-day-2024-02-29",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2024-02-29",
+    "valid": true
+  },
+  {
+    "name": "event-business-date-invalid-non-leap-feb-29",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-02-29",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-month-13",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-13-01",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-april-31",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-04-31",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-not-zero-padded",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-3-01",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-slash-separators",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026/03/01",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-datetime",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "2026-03-01T08:00:00Z",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-empty",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": "",
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-null",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "event-business-date-invalid-json-number",
+    "fixture": "event",
+    "path": ["businessDate"],
+    "value": 20260301,
+    "valid": false
+  }
+]

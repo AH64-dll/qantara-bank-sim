@@ -1,0 +1,142 @@
+{
+  "fixture": "dual-book",
+  "currency": "EGP",
+  "unit": "piastres",
+  "sourceReferences": [
+    "INSTITUTION.md#dual-banking-contract (Acceptance fixtures 1-3)",
+    "LEDGER.md#additional-posting-templates",
+    "CHART.md#posting-rules J03, J07 and J08",
+    "TICKETS.md P2 row"
+  ],
+  "scenarios": {
+    "conventionalLoanAccrual": {
+      "sourceReference": "INSTITUTION.md#dual-banking-contract acceptance fixture 1",
+      "principalPiastres": "1000000",
+      "annualRatePercent": "10",
+      "dayCountBasis": "actual/365",
+      "daysElapsed": 73,
+      "repaymentsDuringFixture": "none",
+      "principalOutstandingPiastres": "1000000",
+      "accruedInterestPiastres": "20000",
+      "accruedInterestAfterRepeatingClosePiastres": "20000",
+      "entries": [
+        {
+          "name": "loanCreditedToBorrowerDeposit",
+          "debitLabel": "Loan principal receivable",
+          "creditLabel": "Borrower deposit",
+          "amountPiastres": "1000000"
+        },
+        {
+          "name": "interestAccrual",
+          "debit": {
+            "gl": "1240",
+            "label": "Interest receivable"
+          },
+          "credit": {
+            "gl": "4010",
+            "label": "Credit interest income"
+          },
+          "amountPiastres": "20000"
+        }
+      ]
+    },
+    "islamicMurabahaSale": {
+      "sourceReference": "INSTITUTION.md#dual-banking-contract acceptance fixture 2; CHART.md J08",
+      "entries": [
+        {
+          "name": "assetAcquisition",
+          "debit": {
+            "gl": "1300",
+            "label": "Goods held for Murabaha"
+          },
+          "credit": {
+            "gl": "1100",
+            "label": "Simulated central settlement balance"
+          },
+          "amountPiastres": "1000000"
+        },
+        {
+          "name": "sale",
+          "debit": {
+            "gl": "1310",
+            "label": "Gross sale receivable"
+          },
+          "credits": [
+            {
+              "gl": "1300",
+              "label": "Goods held for Murabaha",
+              "amountPiastres": "1000000"
+            },
+            {
+              "gl": "1320",
+              "label": "Deferred sale profit",
+              "amountPiastres": "100000"
+            }
+          ],
+          "amountPiastres": "1100000"
+        },
+        {
+          "name": "firstInstallmentCollected",
+          "debit": {
+            "gl": "2010",
+            "label": "Customer deposit"
+          },
+          "credit": {
+            "gl": "1310",
+            "label": "Gross sale receivable"
+          },
+          "amountPiastres": "110000"
+        }
+      ],
+      "acquisitionCostPiastres": "1000000",
+      "grossSalePricePiastres": "1100000",
+      "deferredProfitAtSalePiastres": "100000",
+      "installmentCount": 10,
+      "installmentPiastres": "110000",
+      "paymentsCollectedBeforeOutstandingCheck": 1,
+      "collectedPiastres": "110000",
+      "grossOutstandingAfterOnePaymentPiastres": "990000",
+      "profitRecognitionNote": "Profit recognition is separate from cash collection; no earned-profit amount is stated in the source fixture, so none is recorded here.",
+      "rejectedCases": [
+        "saleBeforeAcquisitionAndPossession",
+        "duplicateSaleOfSameAsset"
+      ]
+    },
+    "crossBookTransfer": {
+      "sourceReference": "INSTITUTION.md#dual-banking-contract acceptance fixture 3; CHART.md J03",
+      "amountPiastres": "30000",
+      "sourceLeg": {
+        "book": "conventional",
+        "debit": {
+          "gl": "2010",
+          "label": "Sending customer deposit"
+        },
+        "credit": {
+          "gl": "2120",
+          "label": "Due to other book"
+        },
+        "amountPiastres": "30000"
+      },
+      "destinationLeg": {
+        "book": "islamic",
+        "debit": {
+          "gl": "1120",
+          "label": "Due from other book"
+        },
+        "credit": {
+          "gl": "2010",
+          "label": "Receiving customer deposit"
+        },
+        "amountPiastres": "30000"
+      },
+      "matchedInternalEliminationPiastres": "30000",
+      "unmatchedInternalPiastres": "0",
+      "netTotalCustomerDepositsChangeAfterEliminationPiastres": "0",
+      "notes": [
+        "Both legs commit atomically.",
+        "After a lost reply, retry and reverse once; both books return to opening balances with the audit trail intact.",
+        "No opening balances are stated in the source fixture, so none are recorded here; amounts above are the transfer and elimination amounts only."
+      ]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "format": "bank.run.v1", "engine": "1.0.0", "policy": "ORG-1", "chart": "EGP-1",
+  "scenario": "two-branch-payroll-v1", "seed": 73, "calendar": "Africa/Cairo",
+  "startDate": "2026-03-01", "timeMultiplier": 1, "mode": "hybrid",
+  "actors": {"preparers": 1, "signatories": 1, "employees": 1, "tellers": 2},
+  "branches": ["A", "B"], "books": ["CONV"],
+  "openingSha256": "6a26ba1d89ee69634d93dc7ef930e12c965481ec759f50ad23a5dd0fdccdb91d",
+  "fundingPiastres": "500000",
+  "timeline": ["opening", "deposit", "submit", "denySelf", "approve", "withdraw", "close"],
+  "stopAfterDays": 1, "maxCommands": 100
+}

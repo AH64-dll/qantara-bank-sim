@@ -1,6 +1,6 @@
 # Engineering agent guide
 
-This workspace currently contains plans. Use [PLAN.md](PLAN.md) for confirmed scope and [ROADMAP.md](ROADMAP.md) for ticket order. The paths below are proposed implementation boundaries. Create them as their tickets begin. Do not assume build or test commands exist until bootstrap records them.
+Implementation is underway. See [README.md](README.md) for build instructions. Use [PLAN.md](PLAN.md) for confirmed scope and [ROADMAP.md](ROADMAP.md) for ticket order. The paths below are proposed implementation boundaries. Create them as their tickets begin. Do not assume build or test commands exist until bootstrap records them.
 
 ## Ownership
 

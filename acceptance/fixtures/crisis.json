@@ -1,0 +1,92 @@
+{
+  "fixture": "crisis",
+  "currency": "EGP",
+  "unit": "piastres",
+  "sourceReferences": [
+    "CHART.md#independent-checks",
+    "CHART.md#failure-boundaries",
+    "TICKETS.md I1 row",
+    "INSTITUTION.md#reference-scenario steps 3-4"
+  ],
+  "scenarios": {
+    "lossFixture": {
+      "sourceReference": "CHART.md#independent-checks paragraph 1; TICKETS.md I1 row (60 remaining equity)",
+      "initial": {
+        "cashCapitalPiastres": "10000",
+        "equityPiastres": "10000"
+      },
+      "activityBeforeAllowance": {
+        "loanIssuedThroughDepositPiastres": "10000",
+        "peerFinalSettlementSentPiastres": "9000"
+      },
+      "afterPeerSettlement": {
+        "settlementCashPiastres": "1000",
+        "loanPrincipalPiastres": "10000",
+        "customerDepositsPiastres": "1000",
+        "equityPiastres": "10000"
+      },
+      "allowancePiastres": "4000",
+      "afterAllowance": {
+        "allowanceContraPiastres": "4000",
+        "netAssetsPiastres": "7000",
+        "customerDepositsPiastres": "1000",
+        "equityPiastres": "6000"
+      },
+      "writeOffPiastres": "4000",
+      "afterWriteOff": {
+        "loanPrincipalPiastres": "6000",
+        "allowanceContraPiastres": "0",
+        "netAssetsPiastres": "7000",
+        "customerDepositsPiastres": "1000",
+        "equityPiastres": "6000"
+      }
+    },
+    "securedBorrowingSeparateDelta": {
+      "sourceReference": "CHART.md#independent-checks paragraph 1 (separate sentence)",
+      "note": "Separate delta case only. These changes are not applied to the lossFixture absolute balances in this file.",
+      "amountPiastres": "2000",
+      "cashChangePiastres": "2000",
+      "securedBorrowingLiabilityChangePiastres": "2000",
+      "earningsChangePiastres": "0",
+      "equityChangePiastres": "0"
+    },
+    "insolvencyRun": {
+      "sourceReference": "CHART.md#independent-checks paragraph 2 (separate insolvency run); TICKETS.md I1 row (-20 equity)",
+      "classification": "insolvent-negative-equity",
+      "opening": {
+        "paidInCapitalPiastres": "10000",
+        "settlementCashPiastres": "10000"
+      },
+      "loanIssuedByCreditingDepositsPiastres": "15000",
+      "allowancePiastres": "12000",
+      "afterAllowance": {
+        "settlementCashPiastres": "10000",
+        "grossLoanPrincipalPiastres": "15000",
+        "allowanceContraPiastres": "12000",
+        "netAssetsPiastres": "13000",
+        "customerDepositsPiastres": "15000",
+        "equityPiastres": "-2000"
+      },
+      "conditionalEligibleFunding": {
+        "condition": "independently eligible funding available",
+        "fundingAmountPiastres": "2000",
+        "cashPiastres": "12000",
+        "totalLiabilitiesPiastres": "17000",
+        "netAssetsPiastres": "15000",
+        "equityPiastres": "-2000",
+        "classification": "insolvent-negative-equity-despite-positive-cash"
+      }
+    },
+    "overdraftHeadroomSeparateCase": {
+      "sourceReference": "CHART.md#failure-boundaries paragraph 2; TICKETS.md P2 row adversarial check",
+      "note": "Separate case. Not part of the lossFixture or insolvencyRun balances above.",
+      "facilityLimitPiastres": "10000",
+      "amountSpentPiastres": "8000",
+      "gl1220UtilizedPiastres": "8000",
+      "remainingHeadroomPiastres": "2000",
+      "rejectedAttemptPiastres": "2100",
+      "allowedAttemptPiastres": "2000",
+      "openingDepositPiastres": "0"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Engineering baseline
 
-The selected stack is the implementation baseline. Pin exact versions and record a tested compatibility matrix during bootstrap. No dependencies have been installed.
+The selected stack is the implementation baseline. Pin exact versions and record a tested compatibility matrix during bootstrap. The F0 build uses the [developer setup](README.md) and checked-in dependency locks.
 
 | Area | Selection | First proof |
 | --- | --- | --- |
