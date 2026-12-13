@@ -326,40 +326,15 @@ final class PaymentAuthorization {
         if (decision == null || decision.grantId() == null || decision.personId() == null) {
             return;
         }
-        String chainSql = """
-                WITH RECURSIVE chain(id, delegated_from, daily_cap, depth) AS (
-                    SELECT g.id, g.delegated_from, g.daily_cap, 1
-                    FROM organization.role_grant g
-                    WHERE g.run = ? AND g.id = ?
-                    UNION ALL
-                    SELECT g.id, g.delegated_from, g.daily_cap, c.depth + 1
-                    FROM organization.role_grant g
-                    JOIN chain c ON g.run = ? AND g.id = c.delegated_from
-                    WHERE c.depth < 64
-                )
-                SELECT MIN(daily_cap) AS eff_cap
-                FROM chain
-                WHERE daily_cap IS NOT NULL
-                """;
-        Long effectiveCap = null;
-        try (PreparedStatement ps = conn.prepareStatement(chainSql)) {
-            ps.setObject(1, ctx.runId());
-            ps.setObject(2, decision.grantId());
-            ps.setObject(3, ctx.runId());
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    long val = rs.getLong("eff_cap");
-                    if (!rs.wasNull()) {
-                        effectiveCap = val;
-                    }
-                }
-            }
+        for (var budget : bank.access.GrantBudget.limits(conn, ctx.runId(), decision.grantId(), decision.personId())) {
+            reserveGrantBucket(conn, ctx, decision, action, purpose, amountPiastres, dailyWindowStart,
+                    budget.scope(), budget.cap());
         }
-        if (effectiveCap == null) {
-            return;
-        }
+    }
 
-        String scope = "GRANT:" + decision.personId() + ":" + (book != null ? book.name() : "ALL");
+    private void reserveGrantBucket(Connection conn, PaymentContext ctx, AccessDecision decision,
+            String action, String purpose, long amountPiastres, Instant dailyWindowStart,
+            String scope, long effectiveCap) throws SQLException {
         String rule = "GRANT_DAILY_CAP:" + action;
         String upsertSql = """
                 INSERT INTO controls.limit_bucket (run, id, scope, rule, window_start, cap, consumed)
@@ -399,13 +374,7 @@ final class PaymentAuthorization {
         }
 
         long allowedCap = Math.min(bucketCap, effectiveCap);
-        long nextConsumed;
-        try {
-            nextConsumed = Math.addExact(consumed, amountPiastres);
-        } catch (ArithmeticException overflow) {
-            nextConsumed = Long.MAX_VALUE;
-        }
-        if (nextConsumed > allowedCap) {
+        if (amountPiastres > allowedCap - consumed) {
             denyAndThrow(conn, ctx, decision.actorId(), decision.personId(), null,
                     action, "LIMIT_BUCKET", bucketId, purpose, AccessDenialCode.DAILY_CAP_EXCEEDED,
                     "amount", "Daily aggregate cap exceeded for grant and action");
@@ -417,7 +386,7 @@ final class PaymentAuthorization {
                 WHERE run = ? AND id = ?
                 """;
         try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-            ps.setLong(1, nextConsumed);
+            ps.setLong(1, Math.addExact(consumed, amountPiastres));
             ps.setLong(2, effectiveCap);
             ps.setObject(3, ctx.runId());
             ps.setObject(4, bucketId);

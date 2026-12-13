@@ -56,7 +56,7 @@ All grants use `policy = "ORG-1"` (or `ctx.policy()`). `AccessPolicy.grantMatche
 
 ### Daily Cap Windowing
 - Mandate daily caps (`AccessService.recordApproval`) and role-grant daily caps (`PaymentAuthorization.reserveRoleGrantDailyCapIfPresent`) both key `controls.limit_bucket.window_start` to `period.businessDate().atStartOfDay(ZoneId.of("Africa/Cairo")).toInstant()`.
-- For role grants with `daily_cap` (or inherited from a parent delegation), capacity is reserved under `FOR UPDATE` in `controls.limit_bucket` using `scope = "GRANT:" + personId + ":" + book`, `rule = "GRANT_DAILY_CAP:" + action`.
+- For role grants with `daily_cap` (or inherited from a parent delegation), capacity is reserved under `FOR UPDATE` in `controls.limit_bucket` using `scope = "GRANT:" + personId + ":" + grantBook` (use `ALL` for grants spanning both books), `rule = "GRANT_DAILY_CAP:" + action`.
 
 ## 4. Minimal QA Setup & Usage Example
 

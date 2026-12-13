@@ -602,8 +602,8 @@ public final class AccessService {
         }
 
         if (req.amountPiastres() != null) {
-            Long cap = grantDailyCap(conn, req.runId(), chosenGrant.id());
-            if (cap != null && !fitsGrantBudget(conn, req, principal.personId(), cap)) {
+            for (var budget : GrantBudget.limits(conn, req.runId(), chosenGrant.id(), principal.personId())) {
+                if (fitsGrantBudget(conn, req, budget)) continue;
                 UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
                         req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
                         AccessDenialCode.DAILY_CAP_EXCEEDED, req.asOf(), req.correlationId(), Map.of());
@@ -836,10 +836,9 @@ public final class AccessService {
 
         if (quorumMet) {
             for (AccessDecision signature : signatures) {
-                Long cap = grantDailyCap(conn, cmd.runId(), signature.grantId());
-                if (cap != null) {
-                    reserveDailyCap(conn, cmd, principal, approverPersonId, cap,
-                            "GRANT:" + signature.personId() + ":" + cmd.book(), "GRANT_DAILY_CAP:" + cmd.action());
+                for (var budget : GrantBudget.limits(conn, cmd.runId(), signature.grantId(), signature.personId())) {
+                    reserveDailyCap(conn, cmd, principal, approverPersonId, budget.cap(),
+                            budget.scope(), "GRANT_DAILY_CAP:" + cmd.action());
                     dailyCapConsumed = true;
                 }
             }
@@ -1096,40 +1095,22 @@ public final class AccessService {
         return Set.copyOf(distinctAuditors);
     }
 
-    private static Long grantDailyCap(Connection conn, UUID run, UUID grant) throws SQLException {
-        try (var ps = conn.prepareStatement("""
-                WITH RECURSIVE chain(id,parent,cap) AS (
-                    SELECT id,delegated_from,daily_cap FROM organization.role_grant WHERE run=? AND id=?
-                    UNION
-                    SELECT g.id,g.delegated_from,g.daily_cap FROM organization.role_grant g
-                    JOIN chain c ON c.parent=g.id WHERE g.run=?
-                ) SELECT min(cap) FROM chain
-                """)) {
-            ps.setObject(1, run);
-            ps.setObject(2, grant);
-            ps.setObject(3, run);
-            try (var rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getObject(1, Long.class);
-            }
-        }
-    }
-
     private static Instant cairoDay(Instant instant) {
         return instant.atZone(CAIRO_ZONE).toLocalDate().atStartOfDay(CAIRO_ZONE).toInstant();
     }
 
     // Authorization is read-only for retries. Committing commands reserve
     // the budget under a row lock in the same transaction as their effect.
-    private static boolean fitsGrantBudget(Connection conn, AccessRequest req, UUID person, long cap)
+    private static boolean fitsGrantBudget(Connection conn, AccessRequest req, GrantBudget budget)
             throws SQLException {
+        long cap = budget.cap();
         if (req.amountPiastres() > cap) return false;
         try (var ps = conn.prepareStatement("""
                 SELECT cap,consumed FROM controls.limit_bucket
                 WHERE run=? AND scope=? AND rule=? AND window_start=?
                 """)) {
             ps.setObject(1, req.runId());
-            ps.setString(2, "GRANT:" + person + ":" + (req.book() == null ? "ALL" : req.book().name()));
+            ps.setString(2, budget.scope());
             ps.setString(3, "GRANT_DAILY_CAP:" + req.action());
             ps.setTimestamp(4, Timestamp.from(cairoDay(req.asOf())));
             try (var rs = ps.executeQuery()) {
