@@ -29,11 +29,13 @@ export BANK_F3_IDP_FIXTURE="$idp_fixture"
 
 echo "Running F3 JUnit suite against isolated PostgreSQL and Keycloak..."
 BANK_F3_RESTART_PHASE=SEED ./gradlew test --tests 'bank.access.*' --rerun-tasks
+python3 acceptance/junit_evidence.py before bank.access.AccessSignatoryAndMandateTest bank.access.AccessDelegationAndRevocationTest
 
 echo "Restarting isolated PostgreSQL and Keycloak stack to verify persistence and idempotent migrations..."
 bank_stack restart
 
 echo "Verifying post-restart grant persistence, revocation retention, denial audit survival and OIDC auth..."
 BANK_F3_RESTART_PHASE=VERIFY ./gradlew test --tests 'bank.access.AccessRestartPersistenceTest' --rerun-tasks
+python3 acceptance/junit_evidence.py after bank.access.AccessRestartPersistenceTest
 
 echo "F3 acceptance suite passed (DB isolation, mandates, delegation/revocation, Keycloak OIDC, governance/cases, post-restart persistence)."
