@@ -469,6 +469,49 @@ final class ConcurrencyHoldsAndCloseAcceptanceTest {
                 LedgerService.settleReciprocalPair(conn, ctx.run(), UUID.randomUUID(), settleXbook));
             conn.commit();
 
+            // A reversal retains the pair identity. The settled pair must
+            // remain closed while an independent open pair can be unwound.
+            for (boolean settled : List.of(true, false)) {
+                UUID pair = settled ? pairId : UUID.randomUUID();
+                UUID original = LedgerService.deterministicJournalId(ctx.run(), openXbook.effect());
+                if (!settled) {
+                    LedgerService.createReciprocalPair(conn, ctx.run(), pair, UUID.randomUUID(),
+                            Book.CONV, Book.ISL, 30_000L, null, ctx.actor(), ctx.correlation());
+                    original = LedgerService.post(conn, PostingRequest.ordinary(ctx.run(), "unwind-open",
+                            "J03:v1", ctx.period().id(), ctx.period().businessDate(),
+                            AccountingTestSupport.DEFAULT_INSTANT, "unwind-open", ctx.actor(), UUID.randomUUID(),
+                            List.of(openXbook.lines().get(0),
+                                PostingLine.forGl("2120", Book.CONV, ctx.branchA(), Side.C, 30_000L, LineDetailRef.pair(pair)),
+                                PostingLine.forGl("1120", Book.ISL, ctx.branchB(), Side.D, 30_000L, LineDetailRef.pair(pair)),
+                                openXbook.lines().get(3)))).journalId();
+                    conn.commit();
+                }
+                var unwind = new PostingRequest(ctx.run(), "unwind-" + pair, JournalKind.REVERSAL, "J03:v1",
+                        ctx.period().id(), null, original, ctx.period().businessDate(),
+                        AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(65), "unwind", "EGP",
+                        ctx.actor(), UUID.randomUUID(), List.of(
+                            PostingLine.forAccount("2010", Book.CONV, ctx.branchA(), convAcct, Side.C, 30_000L),
+                            PostingLine.forGl("2120", Book.CONV, ctx.branchA(), Side.D, 30_000L, LineDetailRef.pair(pair)),
+                            PostingLine.forGl("1120", Book.ISL, ctx.branchB(), Side.C, 30_000L, LineDetailRef.pair(pair)),
+                            PostingLine.forAccount("2010", Book.ISL, ctx.branchB(), islAcct, Side.D, 30_000L)));
+                if (settled) {
+                    assertEquals(AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                            assertThrows(AccountingException.class, () -> LedgerService.post(conn, unwind)).errorCode());
+                    conn.rollback();
+                } else {
+                    LedgerService.post(conn, unwind);
+                    conn.commit();
+                    try (var query = conn.prepareStatement("SELECT state FROM ledger.reciprocal_pair WHERE run=? AND id=?")) {
+                        query.setObject(1, ctx.run());
+                        query.setObject(2, pair);
+                        try (var rs = query.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertEquals("REVERSED", rs.getString(1));
+                        }
+                    }
+                }
+            }
+
             // Adversarial: unmatched reciprocal pair (only 2120 leg without 1120) must fail at DB commit
             UUID badPair = UUID.randomUUID();
             LedgerService.createReciprocalPair(conn, ctx.run(), badPair, UUID.randomUUID(), Book.CONV, Book.ISL, 5_000L, null, ctx.actor(), ctx.correlation());

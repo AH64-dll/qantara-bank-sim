@@ -40,3 +40,9 @@ Open the local URL printed by Vite and use Alt+L to switch languages. These scre
 (cd clients/shared && ./node_modules/.bin/playwright install chromium)
 ./verify F5
 ```
+
+## Verify a simulated banking day
+
+Run `./verify D1` on a configured local host. The suite creates a disposable PostgreSQL and Keycloak stack, opens synthetic current accounts and posts a two-branch payroll. It restarts the stack between approval and retry. It checks the closing balances, then exercises reversal, hold capture and a second payroll. The test tears down its stack on exit. Its private evidence contains only synthetic identifiers and logs.
+
+Run `acceptance/verify-export D1` to verify the committed revision without local edits. See the [review register](evidence/REVIEWS.md) for pending approvals. D1 exercises Java services directly. The integrated browser and HTTP service belong to D2.

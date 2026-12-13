@@ -331,6 +331,26 @@ public final class LedgerService {
             } catch (SQLException ex) {
                 throw AccountingException.fromSql(ex, "post.verifyReversal");
             }
+            // A matched J03 reversal extinguishes the original pair. Keep
+            // this state transition under the same locks as the journal.
+            for (UUID pair : request.lines().stream().flatMap(line -> line.details().stream())
+                    .filter(detail -> detail.targetKind() == LineDetailRef.TargetKind.PAIR)
+                    .map(LineDetailRef::targetId).distinct().sorted().toList()) {
+                try (var ps = conn.prepareStatement("""
+                        UPDATE ledger.reciprocal_pair SET state='REVERSED', version=version+1,
+                            updated_at=now(), actor=?, correlation=?
+                        WHERE run=? AND id=? AND state='OPEN'
+                        """)) {
+                    ps.setObject(1, request.actor());
+                    ps.setObject(2, request.correlation());
+                    ps.setObject(3, request.run());
+                    ps.setObject(4, pair);
+                    if (ps.executeUpdate() != 1) throw new AccountingException(
+                            AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Reversal requires an open pair");
+                } catch (SQLException ex) {
+                    throw AccountingException.fromSql(ex, "post.reversePair");
+                }
+            }
         }
 
         // 10. Persist updated positions atomically in ascending account order.
