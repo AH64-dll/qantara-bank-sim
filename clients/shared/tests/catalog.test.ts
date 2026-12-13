@@ -30,7 +30,11 @@ test("rejects corrupt catalog update and restores previous verified catalog clea
 
   const recovered = applyCatalogUpdate(initial, buildCorruptCatalogCandidate());
   assert.equal(recovered.recoveredFromError, true);
-  assert.equal(recovered.active.catalogVersion, "0.9.0");
+  assert.equal(recovered.active, initial.active);
+  assert.equal(validateCatalog(initial.previous).valid, true);
+  const updated = applyCatalogUpdate(initial, { ...initial.active, catalogVersion: "1.1.0" });
+  assert.equal(applyCatalogUpdate(updated, {}).active.catalogVersion, "1.1.0");
+  assert.equal(restorePreviousCatalog(updated).active.catalogVersion, "1.0.0");
   assert.equal(
     translate(recovered.active, "ar", "environment.simulated"),
     "محاكاة · لا تُستخدم أموال حقيقية"

@@ -117,3 +117,21 @@ test("kiosk withdrawal updates balances and timeout wipes all private fields", (
   // Physical ATM cassette cash remains accurately tracked across sessions
   assert.equal(cleared.atmCashPiastres, "450000");
 });
+
+test("draft edits cannot change a submitted payroll, even when the next input is malformed", () => {
+  const original = createInitialPayrollReviewState();
+  for (const amountInput of ["1,234,50", "٠٬١٢٣٫٠٠", "1,234.50"]) {
+    const draft = { ...original, amountInput, activeActorId: "sig-nile-02" as const };
+    assert.equal(decidePayrollApproval(draft, "APPROVE"), draft);
+    assert.equal(draft.normalizedPiastres, "300000");
+  }
+  const edited = submitPayrollDraft({ ...original, amountInput: "١٬٢٣٤٫٥٠" });
+  assert.equal(edited.lastSubmittedPayload?.items[0].amount.piastres, "123450");
+  assert.equal(edited.revision, 2);
+  assert.notEqual(edited.idempotencyKey, original.idempotencyKey);
+  assert.equal(submitPayrollDraft(edited), edited);
+  const posted = decidePayrollApproval({ ...edited, activeActorId: "sig-nile-02" }, "APPROVE");
+  assert.equal(posted.state, "POSTED");
+  assert.equal(decidePayrollApproval(posted, "REJECT"), posted);
+  assert.equal(submitPayrollDraft({ ...original, amountInput: "10,000.01" }).lastError?.code, "INSUFFICIENT_FUNDS");
+});

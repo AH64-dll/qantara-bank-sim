@@ -148,7 +148,7 @@
       "c02.injectBrokenCatalog": "Inject corrupt catalog update",
       "c02.restoreCatalog": "Restore previous verified catalog",
       "c02.catalogStatusHealthy": "Active catalog verified and intact.",
-      "c02.catalogStatusRecovered": "Corrupt catalog rejected; previous catalog restored and rerendered without resending.",
+      "c02.catalogStatusRecovered": "A verified catalog is active. No payments were resent.",
       "s03.title": "S03 · Notifications, Reconnect & Shared-Device Kiosk Timeout",
       "s03.subtitle": "Reconnect to fetch missed activity, enforce permission checks on restricted links, and clear all private data on kiosk timeout.",
       "s03.inboxTitle": "Authorized activity inbox",
@@ -205,7 +205,9 @@
       "gallery.negativeAmount": "Negative equity / shortage amount",
       "gallery.normalizationCheck": "Exact dual-script normalization",
       "announce.localeChanged": "Interface language switched to English (left to right). Preserved active focus and form reference.",
-      "announce.catalogRecovered": "Catalog rollback complete. Restored verified catalog without resending transactions."
+      "announce.catalogRecovered": "Catalog rollback complete. Restored verified catalog without resending transactions.",
+      "c02.unsaved": "Submit your changes or restore the submitted amount before making a decision.",
+      "c02.catalogRejected": "The translation update was incomplete. Your current version is still active."
     },
     "ar": {
       "brand.name": "مختبر قنطرة للمحاكاة المصرفية",
@@ -349,7 +351,7 @@
       "c02.injectBrokenCatalog": "حقن تحديث فهرس تالف",
       "c02.restoreCatalog": "استعادة الفهرس السابق المعتمد",
       "c02.catalogStatusHealthy": "فهرس الترجمة النشط سليم ومعتمد.",
-      "c02.catalogStatusRecovered": "تم رفض الفهرس التالف واستعادة الفهرس السابق وإعادة العرض دون إعادة الإرسال.",
+      "c02.catalogStatusRecovered": "فهرس الترجمة المعتمد نشط. لم تتم إعادة إرسال أي دفعات.",
       "s03.title": "S03 · الإشعارات وإعادة الاتصال ومهلة جهاز الخدمة الذاتية",
       "s03.subtitle": "إعادة الاتصال لجلب النشاط الفائت، والتحقق من الصلاحيات قبل فتح الروابط المقيدة، ومسح البيانات الخاصة عند انتهاء مهلة الجهاز المشترك.",
       "s03.inboxTitle": "صندوق الأنشطة المخوّل بها",
@@ -406,7 +408,9 @@
       "gallery.negativeAmount": "مبلغ عجز / حقوق ملكية سالبة",
       "gallery.normalizationCheck": "التوحيد الدقيق ثنائي الأرقام",
       "announce.localeChanged": "تم تبديل لغة الواجهة إلى العربية (من اليمين إلى اليسار) مع الحفاظ على التركيز ومرجع الطلب.",
-      "announce.catalogRecovered": "اكتملت استعادة فهرس الترجمة المعتمد دون إعادة إرسال أي عملية."
+      "announce.catalogRecovered": "اكتملت استعادة فهرس الترجمة المعتمد دون إعادة إرسال أي عملية.",
+      "c02.unsaved": "أرسل التغييرات أو أعد المبلغ المُرسل قبل اتخاذ القرار.",
+      "c02.catalogRejected": "تحديث الترجمة غير مكتمل. لا يزال الإصدار الحالي نشطًا."
     }
   }
 }

@@ -83,7 +83,17 @@ export function createInitialPayrollReviewState(): PayrollReviewState {
   };
 }
 
+export const companyOpening = 1_000_000n;
+
+export function matchesSubmission(state: PayrollReviewState): boolean {
+  const parsed = normalizeEgpInput(state.amountInput);
+  return parsed.ok && parsed.piastres === state.normalizedPiastres &&
+    state.normalizedPiastres === state.lastSubmittedPayload?.items[0]?.amount.piastres;
+}
+
 export function submitPayrollDraft(state: PayrollReviewState): PayrollReviewState {
+  if (state.state !== "PENDING_APPROVAL" || state.disconnectedUncertain ||
+      state.activeActorId !== state.preparerActorId || matchesSubmission(state)) return state;
   const norm = normalizeEgpInput(state.amountInput);
   if (!norm.ok || !norm.money) {
     return {
@@ -96,6 +106,10 @@ export function submitPayrollDraft(state: PayrollReviewState): PayrollReviewStat
       }
     };
   }
+  if (norm.piastresBigInt > companyOpening) {
+    return { ...state, lastError: { code: "INSUFFICIENT_FUNDS", correlationId: "req-limit", retryable: false, fields: ["amount"] } };
+  }
+  const revision = state.revision + 1;
   const payload: PayrollRequest = {
     clientInstructionId: state.clientInstructionId,
     debitAccountId: state.debitAccountId,
@@ -110,6 +124,10 @@ export function submitPayrollDraft(state: PayrollReviewState): PayrollReviewStat
   return {
     ...state,
     normalizedPiastres: norm.piastres,
+    revision,
+    viewedRevision: revision,
+    idempotencyKey: fixtures.payrollContractFixture.idempotencyKey + "-r" + revision,
+    decisionNote: "",
     state: "PENDING_APPROVAL",
     postingId: null,
     submissionsSent: state.submissionsSent + 1,
@@ -123,7 +141,8 @@ export function decidePayrollApproval(
   state: PayrollReviewState,
   decision: "APPROVE" | "REJECT"
 ): PayrollReviewState {
-  if (state.activeActorId === state.preparerActorId && decision === "APPROVE") {
+  if (state.state !== "PENDING_APPROVAL" || state.disconnectedUncertain || !matchesSubmission(state)) return state;
+  if (state.activeActorId === state.preparerActorId) {
     return {
       ...state,
       lastError: {

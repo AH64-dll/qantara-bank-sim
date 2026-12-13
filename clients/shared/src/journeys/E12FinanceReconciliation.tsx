@@ -9,7 +9,7 @@ import { OperationsTable, type OperationRow } from "../components/OperationsTabl
 import { StatusBadge } from "../components/StatusBadge.js";
 
 export function E12FinanceReconciliation() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [hasUnresolvedBreak, setHasUnresolvedBreak] = useState<boolean>(false);
   const [closedSnapshot, setClosedSnapshot] = useState<boolean>(false);
 
@@ -143,7 +143,7 @@ export function E12FinanceReconciliation() {
               <thead>
                 <tr>
                   <th>{t("table.col.reference")}</th>
-                  <th>D/C</th>
+                  <th>{locale === "ar" ? "مدين/دائن" : "D/C"}</th>
                   <th>{t("table.col.businessDate")}</th>
                   <th className="ops-table__num">{t("table.col.amount")}</th>
                 </tr>

@@ -15,7 +15,7 @@ Run from repository root:
 
 ## Prerequisites
 
-- Node `>=24.18.0 <25`, npm `11.16.0`, Python `3.12+`, `sha256sum`
+- Node `>=24.18.0 <25`, npm `11.16.0`, Python `3.12+`, `sha256sum`, Poppler `pdftotext`
 - Provisioned Playwright Chromium binary (`(cd clients/shared && npx playwright install chromium)`). If Chromium is absent, `./verify F5` exits with status `2` and reports `UNAVAILABLE` rather than skipping silently.
 
 ## Verification stages

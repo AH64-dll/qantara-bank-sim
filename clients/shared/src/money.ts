@@ -196,7 +196,7 @@ export function normalizeEgpInput(
 
   if (integerRaw.includes(thousandsSep)) {
     const groups = integerRaw.split(thousandsSep);
-    if (groups[0].length < 1 || groups[0].length > 3) {
+    if (/^[0٠]/.test(groups[0]) || groups[0].length < 1 || groups[0].length > 3) {
       return { ok: false, errorCode: "ambiguousSeparator" };
     }
     for (let i = 1; i < groups.length; i += 1) {

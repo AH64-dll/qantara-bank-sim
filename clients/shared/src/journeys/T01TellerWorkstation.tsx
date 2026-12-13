@@ -132,7 +132,7 @@ export function T01TellerWorkstation() {
                     : t("t01.varianceShortage")}
                 </strong>
                 <div style={{ fontSize: "0.875rem", marginBlockStart: "0.25rem" }}>
-                  Delta: <MoneyText piastres={verifiedDelta} mono />
+                  {locale === "ar" ? "الفرق:" : "Delta:"} <MoneyText piastres={verifiedDelta} mono />
                 </div>
               </div>
             </div>

@@ -20,7 +20,7 @@ export function ErrorReconnectPanel({
   onRetrieveStatus: () => void;
   testId?: string;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   return (
     <section
@@ -59,7 +59,7 @@ export function ErrorReconnectPanel({
         </span>
         <span>·</span>
         <span>
-          GET checks: <strong data-testid={`${testId}-checks`}>{statusChecksSent}</strong>
+          {locale === "ar" ? "فحوص GET" : "GET checks"}: <strong data-testid={`${testId}-checks`}>{statusChecksSent}</strong>
         </span>
       </div>
 

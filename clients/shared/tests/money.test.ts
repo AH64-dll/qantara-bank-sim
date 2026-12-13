@@ -54,3 +54,9 @@ test("formats positive and negative piastres cleanly in English and Arabic", () 
   assert.equal(formatPiastres("-200000", "ar"), "-٢٬٠٠٠٫٠٠ ج.م");
   assert.equal(sumPiastres(["500000", "1000000", "-50000"]), 1450000n);
 });
+
+test("leading zero in a thousands group is ambiguous", () => {
+  for (const text of ["0,123.00", "00,123.00", "٠٬١٢٣٫٠٠"]) {
+    assert.equal(normalizeEgpInput(text).ok, false);
+  }
+});

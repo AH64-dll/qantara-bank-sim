@@ -42,6 +42,11 @@ export function EnvironmentBanner() {
           <button
             type="button"
             className="btn btn--sm btn--primary"
+            onMouseDown={(event) => {
+              if (document.activeElement?.matches("input, textarea, [contenteditable=true]")) {
+                event.preventDefault();
+              }
+            }}
             onClick={toggleLocale}
             aria-label={t("controls.languageLabel")}
             data-testid="locale-toggle"

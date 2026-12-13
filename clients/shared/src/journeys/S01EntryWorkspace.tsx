@@ -153,13 +153,13 @@ export function S01EntryWorkspace({
             <>
               <dl className="kv-grid">
                 <div className="kv-item">
-                  <dt>Synthetic Identity Provider</dt>
+                  <dt>{locale === "ar" ? "مزود الهوية الاصطناعي" : "Synthetic Identity Provider"}</dt>
                   <dd>
                     <BidiText mono>sim-keycloak.local / realm:bank-org1</BidiText>
                   </dd>
                 </div>
                 <div className="kv-item">
-                  <dt>Test Principal</dt>
+                  <dt>{locale === "ar" ? "المستخدم الرئيسي التجريبي" : "Test Principal"}</dt>
                   <dd>
                     <BidiText mono>principal-synthetic-nile-02</BidiText>
                   </dd>

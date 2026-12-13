@@ -141,7 +141,7 @@ export function LiquidityChart({
             fill="#102125"
             fontFamily="var(--font-mono)"
           >
-            EGP
+            {locale === "ar" ? "ج.م" : "EGP"}
           </text>
 
           {series.map((pt, idx) => {
@@ -188,7 +188,7 @@ export function LiquidityChart({
                   fontSize="9.5"
                   fill="#4F656B"
                 >
-                  Cairo
+                  {locale === "ar" ? "القاهرة" : "Cairo"}
                 </text>
               </g>
             );

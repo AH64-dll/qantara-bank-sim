@@ -55,13 +55,7 @@ export const REQUIRED_SAMPLE_COPY: ReadonlyArray<{
 ];
 
 export const PRIMARY_CATALOG: CatalogBundle = catalogV1;
-export const PREVIOUS_BASELINE_CATALOG: CatalogBundle = {
-  ...catalogV0,
-  locales: {
-    en: { ...catalogV1.locales.en, ...catalogV0.locales.en },
-    ar: { ...catalogV1.locales.ar, ...catalogV0.locales.ar }
-  }
-};
+export const PREVIOUS_BASELINE_CATALOG: CatalogBundle = catalogV0;
 
 export interface CatalogValidationResult {
   valid: boolean;
@@ -71,7 +65,7 @@ export interface CatalogValidationResult {
 }
 
 export function validateCatalog(candidate: unknown): CatalogValidationResult {
-  const expectedKeys = Object.keys(catalogV1.locales.en);
+  const expectedKeys = [...new Set([...Object.keys(catalogV0.locales.en), ...Object.keys(catalogV1.locales.en)])];
   if (!candidate || typeof candidate !== "object") {
     return {
       valid: false,
@@ -96,6 +90,9 @@ export function validateCatalog(candidate: unknown): CatalogValidationResult {
 
   return {
     valid:
+      bundle.policy === PRIMARY_CATALOG.policy &&
+      bundle.chart === PRIMARY_CATALOG.chart &&
+      bundle.schemaVersion === PRIMARY_CATALOG.schemaVersion &&
       typeof bundle.catalogVersion === "string" &&
       bundle.catalogVersion.length > 0 &&
       missingEnKeys.length === 0 &&
@@ -130,10 +127,9 @@ export function applyCatalogUpdate(
   const check = validateCatalog(candidate);
   if (!check.valid) {
     return {
-      active: store.previous,
-      previous: store.previous,
+      ...store,
       recoveredFromError: true,
-      lastError: `Catalog rejected (missing EN: ${check.missingEnKeys.length}, missing AR: ${check.missingArKeys.length}, required mismatches: ${check.mismatchedRequiredCopy.length}). Restored v${store.previous.catalogVersion}.`
+      lastError: "INVALID_CATALOG"
     };
   }
   return {

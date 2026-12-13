@@ -2,6 +2,8 @@ import React from "react";
 import fixtures from "../../../../design/fixtures/f5-fixtures.json" with { type: "json" };
 import { useI18n } from "../i18n.js";
 import {
+  companyOpening,
+  matchesSubmission,
   decidePayrollApproval,
   retrieveUncertainStatus,
   submitPayrollDraft,
@@ -27,10 +29,13 @@ export function C02PayrollAndS02Review({
   const { locale, catalogStore, injectCorruptCatalog, restoreCatalog, t } = useI18n();
   const parsedDraft = normalizeEgpInput(review.amountInput);
 
+  const amount = BigInt(review.normalizedPiastres);
+  const booked = companyOpening - (review.state === "POSTED" ? amount : 0n);
+  const reserved = review.state === "PENDING_APPROVAL" ? amount : 0n;
   const companyPosition = {
-    booked: review.state === "POSTED" ? "700000" : "1000000",
-    available: review.state === "POSTED" ? "700000" : "700000",
-    reserved: review.state === "POSTED" ? "0" : "300000",
+    booked: booked.toString(),
+    available: (booked - reserved).toString(),
+    reserved: reserved.toString(),
     currency: "EGP" as const,
     version: review.state === "POSTED" ? 3 : 2,
     asOf: fixtures.asOfUtc
@@ -69,16 +74,16 @@ export function C02PayrollAndS02Review({
           <AmountField
             id="c02-amount-input"
             value={review.amountInput}
-            onChange={(nextVal, res) =>
+            onChange={(nextVal) =>
               setReview((prev) => ({
                 ...prev,
-                amountInput: nextVal,
-                normalizedPiastres: res.ok ? res.piastres : prev.normalizedPiastres
+                amountInput: nextVal
               }))
             }
             testId="c02-amount"
           />
 
+          {!matchesSubmission(review) && <p role="status">{t("c02.unsaved")}</p>}
           <div className="cluster no-print">
             <button
               type="button"
@@ -87,8 +92,7 @@ export function C02PayrollAndS02Review({
               onClick={() =>
                 setReview((prev) => ({
                   ...prev,
-                  amountInput: "1,234.50",
-                  normalizedPiastres: "123450"
+                  amountInput: "1,234.50"
                 }))
               }
             >
@@ -102,8 +106,7 @@ export function C02PayrollAndS02Review({
               onClick={() =>
                 setReview((prev) => ({
                   ...prev,
-                  amountInput: "١٬٢٣٤٫٥٠",
-                  normalizedPiastres: "123450"
+                  amountInput: "١٬٢٣٤٫٥٠"
                 }))
               }
             >
@@ -117,8 +120,7 @@ export function C02PayrollAndS02Review({
               onClick={() =>
                 setReview((prev) => ({
                   ...prev,
-                  amountInput: "3,000.00",
-                  normalizedPiastres: "300000"
+                  amountInput: "3,000.00"
                 }))
               }
             >
@@ -144,7 +146,8 @@ export function C02PayrollAndS02Review({
             <button
               type="button"
               className="btn btn--primary"
-              disabled={!parsedDraft.ok}
+              disabled={!parsedDraft.ok || matchesSubmission(review) || review.disconnectedUncertain ||
+                review.state !== "PENDING_APPROVAL" || review.activeActorId !== review.preparerActorId}
               onClick={() => setReview((prev) => submitPayrollDraft(prev))}
               data-testid="c02-submit-btn"
             >
@@ -179,7 +182,7 @@ export function C02PayrollAndS02Review({
                 style={{ fontSize: "0.75rem", color: "var(--status-unknown-ink)" }}
                 data-testid="catalog-recovery-detail"
               >
-                {catalogStore.lastError}
+                {t("c02.catalogRejected")}
               </div>
             )}
             <div className="cluster no-print">

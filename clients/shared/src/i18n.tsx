@@ -96,7 +96,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   // Alt+L keyboard shortcut lets a reviewer switch locale while focus remains inside an input
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "l") {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.repeat && (event.code === "KeyL" || event.key.toLowerCase() === "l")) {
         event.preventDefault();
         toggleLocale();
       }
@@ -110,20 +110,16 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const injectCorruptCatalog = useCallback(() => {
-    setCatalogStore((prev) => {
-      const updated = applyCatalogUpdate(prev, buildCorruptCatalogCandidate());
-      setAnnouncement(translate(updated.active, locale, "announce.catalogRecovered"));
-      return updated;
-    });
-  }, [locale]);
+    const updated = applyCatalogUpdate(catalogStore, buildCorruptCatalogCandidate());
+    setCatalogStore(updated);
+    setAnnouncement(translate(updated.active, locale, "c02.catalogRejected"));
+  }, [locale, catalogStore]);
 
   const restoreCatalog = useCallback(() => {
-    setCatalogStore((prev) => {
-      const restored = restorePreviousCatalog(prev);
-      setAnnouncement(translate(restored.active, locale, "announce.catalogRecovered"));
-      return restored;
-    });
-  }, [locale]);
+    const restored = restorePreviousCatalog(catalogStore);
+    setCatalogStore(restored);
+    setAnnouncement(translate(restored.active, locale, "announce.catalogRecovered"));
+  }, [locale, catalogStore]);
 
   const announce = useCallback((message: string) => {
     setAnnouncement(message);

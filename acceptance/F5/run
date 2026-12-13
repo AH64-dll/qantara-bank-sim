@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(pwd)"
 SHARED_DIR="$ROOT_DIR/clients/shared"
 
-for tool in node npm python3 sha256sum; do
+for tool in node npm python3 sha256sum pdftotext; do
     command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite: $tool" >&2; exit 2; }
 done
 

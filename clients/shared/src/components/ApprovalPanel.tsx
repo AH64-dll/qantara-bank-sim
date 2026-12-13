@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n.js";
-import type { PayrollReviewState, ReviewActorId } from "../journeyState.js";
+import { matchesSubmission, type PayrollReviewState, type ReviewActorId } from "../journeyState.js";
 import { BidiText, MoneyText } from "./BidiText.js";
 import { Icon } from "./Icons.js";
 import { StatusBadge } from "./StatusBadge.js";
@@ -90,14 +90,18 @@ export function ApprovalPanel({
         <div className="kv-item">
           <dt>{t("approval.revision")}</dt>
           <dd>
+            {locale === "ar" ? "مراجعة" : "rev"}{" "}
             <BidiText mono>
-              rev {review.viewedRevision} / {review.revision}
+              {review.viewedRevision} / {review.revision}
             </BidiText>
           </dd>
         </div>
         <div className="kv-item">
           <dt>{t("approval.requiredApprovals")}</dt>
-          <dd>1 / 1 (dual-control ≠ {review.preparerActorId})</dd>
+          <dd>
+            1 / 1 ({locale === "ar" ? "رقابة ثنائية" : "dual-control"} ≠{" "}
+            <BidiText mono>{review.preparerActorId}</BidiText>)
+          </dd>
         </div>
         <div className="kv-item">
           <dt>{t("approval.clientInstructionId")}</dt>
@@ -203,7 +207,7 @@ export function ApprovalPanel({
           type="button"
           className="btn btn--primary"
           onClick={onApprove}
-          disabled={review.state === "POSTED" || review.state === "SETTLED"}
+          disabled={review.state !== "PENDING_APPROVAL" || review.disconnectedUncertain || !matchesSubmission(review)}
           data-testid="approve-btn"
         >
           <Icon name="check-circle" size={16} />
@@ -214,7 +218,7 @@ export function ApprovalPanel({
           type="button"
           className="btn btn--danger"
           onClick={onReject}
-          disabled={review.state === "POSTED" || review.state === "SETTLED"}
+          disabled={review.state !== "PENDING_APPROVAL" || review.disconnectedUncertain || !matchesSubmission(review)}
           data-testid="reject-btn"
         >
           <Icon name="x-octagon" size={16} />

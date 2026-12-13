@@ -136,7 +136,7 @@ export function OperationsTable({
             onChange={(e) => setDivisionFilter(e.target.value as "ALL" | "CONV" | "ISL")}
             data-testid={`${testId}-division`}
           >
-            <option value="ALL">ALL (CONV + ISL)</option>
+            <option value="ALL">{locale === "ar" ? "الكل (CONV + ISL)" : "ALL (CONV + ISL)"}</option>
             <option value="CONV">CONV</option>
             <option value="ISL">ISL</option>
           </select>

@@ -58,6 +58,7 @@ export function AmountField({
         <input
           id={inputId}
           type="text"
+          dir="ltr"
           inputMode="decimal"
           autoComplete="off"
           className="field__input"
