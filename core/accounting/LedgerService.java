@@ -452,7 +452,9 @@ public final class LedgerService {
             ps.setString(3, externalKey);
             ps.setInt(4, versionNo);
             try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
+                if (!rs.next()) {
+                    throw new SQLException("Concurrent evidence outside transaction snapshot", "40001");
+                }
                 String existingDigest = rs.getString("digest");
                 if (!existingDigest.equals(digest)) {
                     throw new AccountingException(
