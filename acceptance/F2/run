@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+# shellcheck source=deploy/local/test-db
+source deploy/local/test-db
+echo "EG02 EG06 · Accounting · ORG-1 · EGP-1 · reviewer Finance"
+sha256sum acceptance/fixtures/{payroll,chart}.json
+
+recovery_state=$(mktemp)
+cleanup_f2() {
+    rm -f "$recovery_state"
+    cleanup_db
+}
+trap cleanup_f2 EXIT
+
+echo "Phase 1: F2 accounting acceptance suite against fresh migrated PostgreSQL ($BANK_WORKSPACE)"
+BANK_RECOVERY_PHASE=prepare BANK_RECOVERY_STATE="$recovery_state" \
+    ./gradlew test --tests 'bank.accounting.*' --rerun-tasks
+
+echo "Phase 2: Restarting local database stack and verifying post-restart idempotent effect replay"
+bank_stack restart
+
+BANK_RECOVERY_PHASE=verify BANK_RECOVERY_STATE="$recovery_state" \
+    ./gradlew test --tests 'bank.accounting.RestartRecoveryAcceptanceTest' --rerun-tasks
+
+echo "F2 accounting acceptance passed (migrations, chart, payroll, races, holds, close/rebuild, restart recovery)"

@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ticket: [F0, F1, F4, F5]
+        ticket: [F0, F1, F2, F4, F5]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
