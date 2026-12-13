@@ -44,6 +44,16 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "Accepted for processing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollResponse"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -101,6 +111,16 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "Accepted for processing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalResponse"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -146,6 +166,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted for processing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instruction"
                 }
               }
             }
@@ -562,7 +592,13 @@
           },
           "state": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "enum": [
+              "PENDING_APPROVAL",
+              "REJECTED",
+              "POSTED",
+              "CANCELLED",
+              "PARTIAL"
+            ]
           },
           "posted": {
             "type": "boolean"
@@ -601,7 +637,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              "pattern": "^[A-Za-z0-9._:\\[\\]-]{1,128}$"
             }
           }
         }
@@ -707,7 +743,9 @@
           },
           "reason": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
           }
         }
       },
@@ -733,7 +771,22 @@
           },
           "state": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "enum": [
+              "PENDING_APPROVAL",
+              "REJECTED",
+              "POSTED",
+              "CANCELLED",
+              "PARTIAL",
+              "RESERVED",
+              "SUBMITTED",
+              "PENDING_CONFIRMATION",
+              "PENDING_RECONCILIATION",
+              "SETTLED",
+              "FAILED",
+              "REVERSED",
+              "RETURNED",
+              "SCHEDULED"
+            ]
           },
           "actions": {
             "type": "array",

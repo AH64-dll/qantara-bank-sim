@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
-import type { PayrollRequest, PayrollResponse, PaymentPosted } from "../../generated/ts/index.js";
+import type { IdentityScope, ApiError, PayrollRequest, PayrollResponse, PaymentPosted } from "../../generated/ts/index.js";
 
 function read(path: string) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -18,7 +18,9 @@ const payroll = validator<PayrollRequest>("PayrollRequest");
 const event = validator<PaymentPosted>("PaymentPosted");
 const response = validator<PayrollResponse>("PayrollResponse");
 
-type Vector = { kind: "payroll" | "event" | "response"; data: unknown };
+const scope = validator<IdentityScope>("IdentityScope");
+const error = validator<ApiError>("ApiError");
+type Vector = { kind: "identity-scope" | "error" | "payroll" | "event" | "response"; data: unknown };
 function decode({ kind, data }: Vector) {
   switch (kind) {
     case "payroll": {
@@ -27,6 +29,8 @@ function decode({ kind, data }: Vector) {
       const total = data.items.reduce((sum, item) => sum + BigInt(item.amount.piastres), 0n);
       return ids.size === data.items.length && total <= 9223372036854775807n ? data : null;
     }
+    case "identity-scope": return scope(data) ? data : null;
+    case "error": return error(data) ? data : null;
     case "event": return event(data) ? data : null;
     case "response": return response(data) ? data : null;
   }

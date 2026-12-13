@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Source from a ticket's Bash runner. A unique Compose project owns this test's DB.
+set -euo pipefail
+export BANK_WORKSPACE="test$(python3 -c 'import secrets;print(secrets.token_hex(6))')"
+bank_stack() { deploy/local/bank "$BANK_WORKSPACE" "$@"; }
+cleanup_db() {
+    if [[ -f ".local/$BANK_WORKSPACE/private.env" ]]; then
+        bank_stack destroy "egsim_$BANK_WORKSPACE"
+    fi
+}
+trap cleanup_db EXIT
+bank_stack create
+while IFS='=' read -r key value; do
+    case "$key" in
+        LOCAL_DB_PASSWORD) export BANK_DB_PASSWORD="$value" ;;
+        LOCAL_DB_PORT) export BANK_DB_URL="jdbc:postgresql://127.0.0.1:$value/bank" ;;
+        LOCAL_ID_PORT) export BANK_ISSUER="http://127.0.0.1:$value/realms/bank-sim" ;;
+    esac
+done <".local/$BANK_WORKSPACE/private.env"
+export BANK_DB_USER=bank_owner

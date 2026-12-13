@@ -4,6 +4,8 @@ Synthetic EGP only. This workspace is under development. No external payment net
 
 ## Developer setup
 
+See the [tested versions, local setup and recovery](BOOTSTRAP.md) for database and identity services.
+
 Use Linux x86-64, Bash, Git, Python 3.12+, JDK 21, Go 1.26.4, Node 24.18.0 and npm 11.16.0. Set JAVA_HOME to the JDK if it is outside the normal search paths. The first build needs access to Gradle, Maven Central and npm.
 
 ```sh

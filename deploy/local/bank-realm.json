@@ -1,0 +1,11 @@
+{
+  "realm": "bank-sim",
+  "displayName": "Synthetic bank · بنك المحاكاة",
+  "enabled": true,
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "accessTokenLifespan": 300,
+  "internationalizationEnabled": true,
+  "supportedLocales": ["en", "ar"],
+  "defaultLocale": "en"
+}

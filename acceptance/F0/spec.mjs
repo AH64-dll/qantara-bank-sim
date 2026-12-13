@@ -15,3 +15,8 @@ const command = proto.lookupType("bank.worker.v1.RunCommand");
 const example = {runId: "run-7", commandId: "pause-01", expectedRunVersion: 2};
 assert.deepEqual(command.toObject(command.decode(command.encode(example).finish()), {longs: Number}), example);
 console.log("Validated OpenAPI and worker command round trip");
+const status = proto.lookupType("bank.worker.v1.RunStatus");
+for (const state of Object.values(status.lookupEnum("State").values)) {
+  const message = {runId: "run-7", version: 4, state, committedOrdinal: 3, checkpointRef: "cp-1"};
+  assert.deepEqual(status.toObject(status.decode(status.encode(message).finish()), {longs: Number}), message);
+}

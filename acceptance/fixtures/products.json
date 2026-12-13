@@ -1,0 +1,170 @@
+[
+  {
+    "ID": "AC01",
+    "Product and owner": "Individual current, Retail",
+    "Book": "B",
+    "Ticket": "D1",
+    "Rules": "J02–J04",
+    "Workflow and decisive test": "Verify applicant and account mandate. Deposit, transfer and close at zero only after open holds and claims resolve"
+  },
+  {
+    "ID": "AC02",
+    "Product and owner": "SME and corporate current, Business",
+    "Book": "B",
+    "Ticket": "D1",
+    "Rules": "J02–J04",
+    "Workflow and decisive test": "Verify beneficial owners and signing limits. Revoke a signer before approval and deny execution"
+  },
+  {
+    "ID": "PY01",
+    "Product and owner": "Payroll and supplier files, Business",
+    "Book": "B",
+    "Ticket": "D1",
+    "Rules": "J02–J03",
+    "Workflow and decisive test": "Approve immutable total and item list. Reject same-person approval and duplicate salary lines by source item ID"
+  },
+  {
+    "ID": "CS01",
+    "Product and owner": "Branch cash, Operations",
+    "Book": "B",
+    "Ticket": "D1",
+    "Rules": "J01–J02, J12",
+    "Workflow and decisive test": "Open till, accept deposit, withdraw and count. Prevent withdrawal beyond physical cash"
+  },
+  {
+    "ID": "PY02",
+    "Product and owner": "Instant, batch and gross transfers, Operations",
+    "Book": "B",
+    "Ticket": "P1",
+    "Rules": "J04",
+    "Workflow and decisive test": "Respect rail cutoffs and peer outcomes. A delayed answer remains pending and a later confirmation posts once"
+  },
+  {
+    "ID": "PY03",
+    "Product and owner": "Scheduled payments and bills, Operations",
+    "Book": "B",
+    "Ticket": "P1",
+    "Rules": "J02–J04",
+    "Workflow and decisive test": "Unique occurrence per schedule date. Cancel future occurrences without undoing a settled bill"
+  },
+  {
+    "ID": "CD01",
+    "Product and owner": "Virtual and physical debit cards, Cards",
+    "Book": "B",
+    "Ticket": "P1",
+    "Rules": "J05",
+    "Workflow and decisive test": "Issue, activate, authorize, capture, reverse, refund and expire. Freeze new spending while preserving valid previous obligations"
+  },
+  {
+    "ID": "CS02",
+    "Product and owner": "ATM service, Operations",
+    "Book": "B",
+    "Ticket": "P1",
+    "Rules": "J01–J02",
+    "Workflow and decisive test": "Check balance, reserve and confirm dispense. Ambiguous dispense creates a case pending independent terminal evidence"
+  },
+  {
+    "ID": "SV01",
+    "Product and owner": "Disputes and complaints, Customer rights",
+    "Book": "B",
+    "Ticket": "P1",
+    "Rules": "J04–J05",
+    "Workflow and decisive test": "Issue case reference and track EG10 review. A refund requires separate approval and original payment linkage"
+  },
+  {
+    "ID": "AC03",
+    "Product and owner": "Savings, Retail",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J02, J06",
+    "Workflow and decisive test": "Accrue on eligible daily balance, credit on scheduled date. Replaying cutoff cannot double credit"
+  },
+  {
+    "ID": "AC04",
+    "Product and owner": "Fixed term, Deposits",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J06",
+    "Workflow and decisive test": "Fund from current, accrue, mature or renew with consent. Reject unscheduled break without a quoted settlement"
+  },
+  {
+    "ID": "CR01",
+    "Product and owner": "Personal installment loan, Retail credit",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J07, J09",
+    "Workflow and decisive test": "Assess affordability, approve, draw and service. Reconcile interest and principal after partial payment"
+  },
+  {
+    "ID": "CR02",
+    "Product and owner": "SME and corporate term loan, Business credit",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J07, J09",
+    "Workflow and decisive test": "Aggregate related exposures before approval. Reject over-limit draw even when another facility is concurrently approved"
+  },
+  {
+    "ID": "CR03",
+    "Product and owner": "Overdraft, Credit",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J07, J09",
+    "Workflow and decisive test": "Reserve facility headroom, advance shortfall and sweep repayment. Never count borrowed proceeds twice"
+  },
+  {
+    "ID": "CD02",
+    "Product and owner": "Revolving credit card, Cards",
+    "Book": "C",
+    "Ticket": "P2",
+    "Rules": "J05, J07, J09",
+    "Workflow and decisive test": "Reserve limit, capture, issue statement, collect and age arrears. Reopen headroom only for eligible payments or releases"
+  },
+  {
+    "ID": "IS01",
+    "Product and owner": "Murabaha for goods and equipment, Islamic finance",
+    "Book": "I",
+    "Ticket": "P2",
+    "Rules": "J08–J09",
+    "Workflow and decisive test": "Review supplier, acquire asset and record possession before sale. Reject duplicate sale or conventional interest on late payment"
+  },
+  {
+    "ID": "SV02",
+    "Product and owner": "Collections, Credit servicing",
+    "Book": "B",
+    "Ticket": "P2",
+    "Rules": "J07–J09",
+    "Workflow and decisive test": "Age overdue installments, review hardship, amend prospectively and approve write-off. Preserve original schedule and linked recovery"
+  },
+  {
+    "ID": "TR01",
+    "Product and owner": "Settlement liquidity, Treasury",
+    "Book": "B",
+    "Ticket": "I1",
+    "Rules": "J01, J03–J04",
+    "Workflow and decisive test": "Forecast cash, queue obligations and reconcile book-level funding. Deny unauthorized sweeps"
+  },
+  {
+    "ID": "TR02",
+    "Product and owner": "Secured funding, Treasury",
+    "Book": "C",
+    "Ticket": "I1",
+    "Rules": "J10",
+    "Workflow and decisive test": "Approve deal, pledge eligible lot, draw, accrue and repay. Reject reuse of pledged capacity"
+  },
+  {
+    "ID": "TR03",
+    "Product and owner": "Placements and securities, Treasury",
+    "Book": "C",
+    "Ticket": "I1",
+    "Rules": "J10",
+    "Workflow and decisive test": "Purchase or place at par, accrue and redeem. Block disposal of encumbered quantity"
+  },
+  {
+    "ID": "FN01",
+    "Product and owner": "Institutional administration, Finance",
+    "Book": "B",
+    "Ticket": "I1",
+    "Rules": "J11–J13",
+    "Workflow and decisive test": "Pay staff and suppliers, depreciate equipment, assess fictional tax and close. Trace every expense to source"
+  }
+]

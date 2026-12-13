@@ -1,0 +1,197 @@
+[
+  {
+    "ID and ticket": "W01 P2",
+    "Application and screens": "Public web · Home → division → compare products → terms → eligibility",
+    "Required result or exception": "Explain pricing and obligations by product. Mark expired offers unavailable"
+  },
+  {
+    "ID and ticket": "W02 D1",
+    "Application and screens": "Public web · Start synthetic application → ownership details → review → reference",
+    "Required result or exception": "Save incomplete draft, resume after authentication and hand off to E01"
+  },
+  {
+    "ID and ticket": "R01 D1",
+    "Application and screens": "Personal · Dashboard → open account → terms → consent → application status",
+    "Required result or exception": "Show pending review without making funds available prematurely"
+  },
+  {
+    "ID and ticket": "R02 D2",
+    "Application and screens": "Personal · Accounts → position → entries → transaction detail → statement",
+    "Required result or exception": "Distinguish holds from posted amounts and preserve exact statement cutoff"
+  },
+  {
+    "ID and ticket": "R03 D2",
+    "Application and screens": "Personal · Beneficiaries → destination → amount → S02 → receipt",
+    "Required result or exception": "Deny insufficient funds and link authorized reversals to originals"
+  },
+  {
+    "ID and ticket": "R04 P1",
+    "Application and screens": "Personal · Pay bills → supplier → date or recurrence → confirmation → upcoming payments",
+    "Required result or exception": "Display failed occurrence separately and preserve earlier payments on cancellation"
+  },
+  {
+    "ID and ticket": "R05 P1",
+    "Application and screens": "Personal · Cards → limits or freeze → authorization history → dispute",
+    "Required result or exception": "Show reserved and captured amounts separately and track dispute status"
+  },
+  {
+    "ID and ticket": "R06 P2",
+    "Application and screens": "Personal · Financing → quotation → disclosures → contract → installments → settlement quote",
+    "Required result or exception": "Show principal and interest or asset cost and sale profit according to book"
+  },
+  {
+    "ID and ticket": "R07 P1",
+    "Application and screens": "Personal · Help → complaint → reference → response → objection → escalation",
+    "Required result or exception": "Display working-day deadlines and independent second response under EG10"
+  },
+  {
+    "ID and ticket": "C01 D1",
+    "Application and screens": "Corporate · Company → mandate → owner and signatory details → independent verification",
+    "Required result or exception": "Pending changes convey no new approval rights"
+  },
+  {
+    "ID and ticket": "C02 D2",
+    "Application and screens": "Corporate · Payroll → enter items → validate → batch totals → submit → approvals inbox → S02",
+    "Required result or exception": "Separate preparer and signatory. Show approved revision and per-item failures"
+  },
+  {
+    "ID and ticket": "C03 P1",
+    "Application and screens": "Corporate · Suppliers → payment file → duplicate review → authorize → settlement tracker",
+    "Required result or exception": "Separate queued, settled and returned items. Show reasons and reconciliation export"
+  },
+  {
+    "ID and ticket": "C04 P2",
+    "Application and screens": "Corporate · Facilities → utilization → draw request → authorized decision → repayment schedule",
+    "Required result or exception": "Block over-limit requests and show available facility after draw"
+  },
+  {
+    "ID and ticket": "E01 D1",
+    "Screens": "Intake → person or company → ownership tree → mandate → reviewer queue → account activation",
+    "Required result or exception": "Block unresolved beneficial owners. Keep investigations restricted"
+  },
+  {
+    "ID and ticket": "E02 P2",
+    "Screens": "Product versions → eligibility and pricing → posting mapping → reviews → publication",
+    "Required result or exception": "Require valid approvals for the book. Preserve prior versions"
+  },
+  {
+    "ID and ticket": "E03 P2",
+    "Screens": "Credit queue → linked exposures → credit report → decision → fulfillment",
+    "Required result or exception": "Block stale reports and require acquisition evidence before Islamic resale"
+  },
+  {
+    "ID and ticket": "E04 P2",
+    "Screens": "Arrears → contact log → restructuring proposal → decision → revised schedule",
+    "Required result or exception": "Original schedule stays available and reviewer differs from maker"
+  },
+  {
+    "ID and ticket": "E05 P1",
+    "Screens": "Payments → clearing batches → peer statement → mismatch → return or investigation",
+    "Required result or exception": "A timeout remains pending until a definitive reply"
+  },
+  {
+    "ID and ticket": "E06 P1",
+    "Screens": "Cards → authorization timeline → capture evidence → dispute → refund decision",
+    "Required result or exception": "Prevent duplicate refund and release only unused hold"
+  },
+  {
+    "ID and ticket": "E07 P1",
+    "Screens": "Support → complaint clock → response draft → second review → escalation",
+    "Required result or exception": "Show safe customer-facing history separate from confidential evidence"
+  },
+  {
+    "ID and ticket": "E08 I1",
+    "Screens": "Treasury → maturity ladder → funding quote → collateral → independent approval → position",
+    "Required result or exception": "Reject already pledged collateral. Show residual gap"
+  },
+  {
+    "ID and ticket": "E09 I1",
+    "Screens": "Risk → breach → exposure detail → committee submission → response → retest",
+    "Required result or exception": "Preserve unresolved breaches despite management disagreement"
+  },
+  {
+    "ID and ticket": "E10 I1",
+    "Screens": "Compliance → control evidence → exception → Audit Committee report",
+    "Required result or exception": "Preserve independent publication history"
+  },
+  {
+    "ID and ticket": "E11 I1",
+    "Screens": "Restricted AML queue → related parties → findings → officer review → simulated report receipt",
+    "Required result or exception": "Hide even case existence from ordinary staff and customer search"
+  },
+  {
+    "ID and ticket": "E12 D2",
+    "Screens": "Finance → trial balance → cash and subledger breaks → sign-off → close snapshot",
+    "Required result or exception": "Block material unresolved differences and resume interrupted close once"
+  },
+  {
+    "ID and ticket": "E13 I1",
+    "Screens": "Reporting → period → statement → source drill-down → release approval → filing",
+    "Required result or exception": "Tie figures to immutable cutoff and preserve revised versions"
+  },
+  {
+    "ID and ticket": "E14 I1",
+    "Screens": "Governance → appointments → committee agenda → conflicts → vote → minutes",
+    "Required result or exception": "Check terms, attendance and quorum. Preserve recusal"
+  },
+  {
+    "ID and ticket": "E15 I1",
+    "Screens": "Audit → sample → work papers → finding → independent retest",
+    "Required result or exception": "External reviewers receive only released evidence and separate identities"
+  },
+  {
+    "ID and ticket": "E16 F3",
+    "Screens": "Staff directory → transfer or role request → conflict review → grant → revocation history",
+    "Required result or exception": "Reject self-grants and invalidate previous assignment"
+  },
+  {
+    "ID and ticket": "E17 D2",
+    "Screens": "Technology → service health → incident → recovery status → reconciliation evidence",
+    "Required result or exception": "No manual balance or approval controls"
+  },
+  {
+    "ID and ticket": "E18 I1",
+    "Screens": "Privacy → disclosure request → legal grounds → authorized subset → release register",
+    "Required result or exception": "Reject expired authorization and restrict closed-account history"
+  },
+  {
+    "ID and ticket": "T01 D2",
+    "Application and screens": "Teller · Shift → till assignment → opening count → cash transaction → receipt → closing count",
+    "Required result or exception": "Deposits and withdrawals update correct till. Route variance to B02"
+  },
+  {
+    "ID and ticket": "B01 D2",
+    "Application and screens": "Branch · Roster → shift handover → vault request → dual custody → release",
+    "Required result or exception": "Require distinct witnesses and eligible manager"
+  },
+  {
+    "ID and ticket": "B02 D2",
+    "Application and screens": "Branch · Cash differences → independent recount → findings → controller referral → resolution",
+    "Required result or exception": "Preserve original shortage and link approved adjustments"
+  },
+  {
+    "ID and ticket": "K01 P1",
+    "Application and screens": "ATM · Language → simulated card session → account → balance or withdrawal → dispense result → receipt → exit",
+    "Required result or exception": "Match cash inventory to posting. Route uncertain dispense to investigation and clear private state"
+  },
+  {
+    "ID and ticket": "X01 I1",
+    "Application and screens": "Executive · Overview → division → liquidity, earnings or risk → stress comparison → recovery action",
+    "Required result or exception": "Show freshness and unmet obligations. Limit drill-down to permitted aggregates"
+  },
+  {
+    "ID and ticket": "V01 I1",
+    "Application and screens": "Supervisor · Filing inbox → statement detail → request explanation → remediation → retest",
+    "Required result or exception": "Link every response to a released version and prevent payment access"
+  },
+  {
+    "ID and ticket": "M01 F4",
+    "Application and screens": "Simulation · Profile → population and seed → funding validation → preview → start → live clock",
+    "Required result or exception": "Display resource estimate and reject inconsistent opening totals"
+  },
+  {
+    "ID and ticket": "M02 I2",
+    "Application and screens": "Simulation · Timeline → schedule shock → pause → checkpoint → resume → replay comparison",
+    "Required result or exception": "Show cause, affected actors, journal differences and unresolved obligations"
+  }
+]

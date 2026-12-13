@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+umask 077
+name=${1:-}
+action=${2:-}
+[[ "$name" =~ ^[a-z][a-z0-9]{0,23}$ ]] || { echo 'Expected a local workspace name (lowercase alphanumeric)' >&2; exit 2; }
+[[ "${PAYMENT_ADAPTER-simulated}" = simulated && "${MESSAGE_ADAPTER-simulated}" = simulated && -z "${PAYMENT_URL:-}" && -z "${MESSAGE_URL:-}" ]] || { echo 'Only simulated adapters are supported' >&2; exit 2; }
+state="$PWD/.local/$name"
+project="egsim_$name"
+if [[ "$action" = create ]]; then
+    mkdir -p .local
+    mkdir "$state" || { echo 'Workspace already exists' >&2; exit 2; }
+    python3 - >"$state/private.env" <<'PY'
+import secrets,socket
+sockets = [socket.socket(),socket.socket()]
+for role,sock in zip(["DB","ID"],sockets):
+    sock.bind(("127.0.0.1",0))
+    print(f"LOCAL_{role}_PORT={sock.getsockname()[1]}")
+    print(f"LOCAL_{role}_PASSWORD={secrets.token_hex(32)}")
+PY
+fi
+[[ -f "$state/private.env" ]] || { echo "Unknown local workspace $name" >&2; exit 2; }
+while IFS='=' read -r key value; do
+    [[ "$key" =~ ^LOCAL_(DB|ID)_(PORT|PASSWORD)$ && "$value" =~ ^[a-f0-9]+$ ]] || exit 2
+    export "$key=$value"
+done <"$state/private.env"
+if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
+    compose=(docker compose)
+elif command -v podman >/dev/null && command -v uvx >/dev/null; then
+    compose=(uvx --from podman-compose==1.5.0 podman-compose)
+else
+    echo 'Install Docker Compose v2 or rootless Podman and uvx' >&2; exit 2
+fi
+stack() { "${compose[@]}" -f deploy/local/compose.yaml -p "$project" "$@"; }
+db() { stack exec -T db "$@"; }
+sql() { db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d bank "$@"; }
+migrate() { python3 deploy/local/migrate.py | sql; }
+issuer="http://127.0.0.1:$LOCAL_ID_PORT/realms/bank-sim"
+ready() {
+    for ((attempt=0; attempt<90; attempt++)); do
+        if sql -c 'SELECT 1' >/dev/null 2>&1 && curl -fsS --max-time 2 "$issuer/.well-known/openid-configuration" 2>/dev/null |
+          python3 -c 'import sys,json; sys.exit(json.load(sys.stdin)["issuer"]!=sys.argv[1])' "$issuer" 2>/dev/null; then return; fi
+        sleep 1
+    done
+    echo "Local workspace $name did not start" >&2
+    stack ps >&2
+    return 1
+}
+case "$action" in
+    create|up) stack up -d; ready; migrate; echo "$name ready · PostgreSQL 127.0.0.1:$LOCAL_DB_PORT · $issuer" ;;
+    restart) stack restart; ready; migrate ;;
+    status) stack ps ;;
+    sql) shift 2; sql "$@" ;;
+    migrate) migrate ;;
+    backup) db pg_dump -U bank_owner -d bank -Fc --no-owner --no-privileges ;;
+    restore)
+        [[ "$(sql -c 'SELECT count(*) FROM integration.run' </dev/null)" = 0 ]] || { echo 'Restore requires a fresh destination' >&2; exit 2; }
+        db pg_restore --exit-on-error --single-transaction --clean --if-exists --no-owner --no-privileges -U bank_owner -d bank
+        migrate ;;
+    down) stack down ;;
+    destroy)
+        [[ "${3:-}" = "$project" ]] || { echo "Confirm disposable workspace by repeating $project" >&2; exit 2; }
+        stack down -v
+        rm "$state/private.env"
+        rmdir "$state" ;;
+    *) echo "Usage: deploy/local/bank NAME create|up|status|sql|migrate|restart|backup|restore|down|destroy" >&2; exit 2 ;;
+esac

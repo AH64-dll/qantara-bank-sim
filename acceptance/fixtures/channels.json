@@ -1,0 +1,62 @@
+[
+  {
+    "Application": "Public bank website",
+    "Required platforms": "Web",
+    "Proposed owner": "Public experience",
+    "Minimum demonstration on each platform": "Compare both product families, read terms and start a synthetic application"
+  },
+  {
+    "Application": "Personal banking",
+    "Required platforms": "Web, Android, iOS",
+    "Proposed owner": "Retail",
+    "Minimum demonstration on each platform": "Open an account, transfer funds, manage a card, view financing, download a statement and dispute a payment"
+  },
+  {
+    "Application": "Corporate banking",
+    "Required platforms": "Web, mobile",
+    "Proposed owner": "Corporate",
+    "Minimum demonstration on each platform": "Manage mandates, prepare payroll, approve as a separate signatory and inspect rejected items"
+  },
+  {
+    "Application": "Employee banking",
+    "Required platforms": "Desktop, web",
+    "Proposed owner": "Staff",
+    "Minimum demonstration on each platform": "Process onboarding and service cases, review financing and deny access to restricted investigations"
+  },
+  {
+    "Application": "Teller workstation",
+    "Required platforms": "Desktop",
+    "Proposed owner": "Branch operations",
+    "Minimum demonstration on each platform": "Open a till, deposit, withdraw, issue a receipt and reconcile the count"
+  },
+  {
+    "Application": "Branch management",
+    "Required platforms": "Desktop, web",
+    "Proposed owner": "Branch operations",
+    "Minimum demonstration on each platform": "Assign staff, approve vault movements and investigate a till difference"
+  },
+  {
+    "Application": "ATM simulator",
+    "Required platforms": "Interactive kiosk",
+    "Proposed owner": "Self-service",
+    "Minimum demonstration on each platform": "Select language, check balance, withdraw, issue a receipt and clear the session on timeout"
+  },
+  {
+    "Application": "Executive dashboard",
+    "Required platforms": "Web, tablet",
+    "Proposed owner": "Management reporting",
+    "Minimum demonstration on each platform": "Inspect liquidity, profitability and risk by division and drill into permitted detail"
+  },
+  {
+    "Application": "Regulatory supervision",
+    "Required platforms": "Web",
+    "Proposed owner": "Oversight",
+    "Minimum demonstration on each platform": "Inspect a simulated filing, request an explanation and track remediation"
+  },
+  {
+    "Application": "Simulation control center",
+    "Required platforms": "Web, desktop",
+    "Proposed owner": "Simulation",
+    "Minimum demonstration on each platform": "Configure scale, seed a run, adjust time, inject a shock and compare replay results"
+  }
+]

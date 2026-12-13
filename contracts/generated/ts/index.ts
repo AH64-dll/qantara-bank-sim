@@ -38,7 +38,7 @@ export interface ApprovalRequest {
 export interface ApprovalResponse {
   instructionId: string;
   revision: number;
-  state: string;
+  state: "PENDING_APPROVAL" | "REJECTED" | "POSTED" | "CANCELLED" | "PARTIAL";
   posted: boolean;
   postingIds: Array<string>;
 }
@@ -78,7 +78,7 @@ export interface ReversalRequest {
 export interface Instruction {
   instructionId: string;
   revision: number;
-  state: string;
+  state: "PENDING_APPROVAL" | "REJECTED" | "POSTED" | "CANCELLED" | "PARTIAL" | "RESERVED" | "SUBMITTED" | "PENDING_CONFIRMATION" | "PENDING_RECONCILIATION" | "SETTLED" | "FAILED" | "REVERSED" | "RETURNED" | "SCHEDULED";
   actions: Array<string>;
   references: Array<string>;
 }

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bank=deploy/local/bank
+suffix=$(python3 -c 'import secrets;print(secrets.token_hex(5))')
+a="qa${suffix}a"
+b="qa${suffix}b"
+cleanup() {
+    for name in "$a" "$b"; do
+        if [[ -f ".local/$name/private.env" ]]; then
+            "$bank" "$name" destroy "egsim_$name" || echo "Cleanup needed for $name" >&2
+        fi
+    done
+}
+trap cleanup EXIT
+if PAYMENT_ADAPTER=production "$bank" "$a" create; then exit 1; fi
+[[ ! -e ".local/$a" ]]
+if MESSAGE_URL=https://example.invalid "$bank" "$a" create; then exit 1; fi
+[[ ! -e ".local/$a" ]]
+"$bank" "$a" create & pa=$!
+"$bank" "$b" create & pb=$!
+wait "$pa"; wait "$pb"
+run=00000000-0000-4000-8000-000000000001
+other=00000000-0000-4000-8000-000000000002
+event=00000000-0000-4000-8000-000000000003
+digest=$(sha256sum contracts/examples/manifest.json | cut -d' ' -f1)
+for name in "$a" "$b"; do
+    "$bank" "$name" sql <<SQL
+INSERT INTO integration.run (id,entity,calendar,policy,fixture_digest)
+VALUES ('$run','$name','Africa/Cairo','ORG-1','$digest'),
+       ('$other','$name','Africa/Cairo','ORG-1','$digest');
+INSERT INTO integration.outbox(run,id,aggregate,kind,aggregate_version,payload,occurred)
+VALUES ('$run','$event','$event','fixture.v1',1,'{}',now());
+SQL
+done
+if "$bank" "$a" sql -c "INSERT INTO integration.consumer_inbox VALUES ('$other','test','$event',now())" 2>"$EVIDENCE/foreign.txt"; then exit 1; fi
+grep -q 'violates foreign key constraint' "$EVIDENCE/foreign.txt"
+fingerprint() {
+    "$bank" "$1" sql -c 'SELECT * FROM integration.run ORDER BY id; SELECT * FROM integration.outbox ORDER BY run,id; TABLE public.bank_migrations ORDER BY version;' | sha256sum | cut -d' ' -f1
+}
+original=$(fingerprint "$a")
+[[ "$original" != "$(fingerprint "$b")" ]]
+"$bank" "$a" backup >"$EVIDENCE/a.dump"
+[[ "$(head -c 5 "$EVIDENCE/a.dump")" = PGDMP ]]
+"$bank" "$a" restart
+[[ "$original" == "$(fingerprint "$a")" ]]
+"$bank" "$b" destroy "egsim_$b"
+"$bank" "$b" create
+[[ "$("$bank" "$b" sql -c 'SELECT count(*) FROM integration.run')" = 0 ]]
+[[ "$original" == "$(fingerprint "$a")" ]]
+"$bank" "$b" restore <"$EVIDENCE/a.dump"
+[[ "$original" == "$(fingerprint "$b")" ]]
+echo "Verified loopback OIDC discovery, adapter refusal, isolated reset and post-restart restore $original"

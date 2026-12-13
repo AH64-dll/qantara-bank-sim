@@ -7,12 +7,13 @@ repositories { mavenCentral() }
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }
 sourceSets {
     main {
-        java.setSrcDirs(listOf("contracts/generated/java", "contracts/samples/java", "core"))
+        java.setSrcDirs(listOf("contracts/generated/java", "core"))
     }
-    test { java.setSrcDirs(listOf("acceptance")) }
+    test { java.setSrcDirs(listOf("acceptance", "contracts/samples/java")) }
 }
 dependencies {
     implementation("com.fasterxml.jackson.core:jackson-databind:2.20.1")
+    runtimeOnly("org.postgresql:postgresql:42.7.8")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -27,6 +28,6 @@ tasks.withType<AbstractArchiveTask>().configureEach {
     isReproducibleFileOrder = true
 }
 tasks.register<JavaExec>("contractSample") {
-    classpath = sourceSets.main.get().runtimeClasspath
+    classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("bank.samples.Decode")
 }

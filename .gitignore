@@ -9,3 +9,7 @@ node_modules/
 *.class
 .local/
 evidence/*/*/
+
+dist/
+playwright-report/
+test-results/

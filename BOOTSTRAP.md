@@ -1,0 +1,37 @@
+# Build and recovery baseline
+
+The supported development host for this revision is Linux x86-64 with Bash and Git. The first verified host runs Fedora 44. Hosted Ubuntu CI and Docker Compose are configured and await separate qualification. The Windows Gradle launcher alone does not qualify Windows.
+
+| Component | Local version or pin | Check |
+| --- | --- | --- |
+| Java | Temurin JDK 21.0.12+8, Gradle 8.14.3, Jackson 2.20.1, JUnit BOM 5.13.4 | `./gradlew jar contractSample` after generating vectors |
+| Go | 1.26.4 | `go build ./contracts/samples/go` with an explicit output path |
+| Node | 24.18.0, npm 11.16.0, TypeScript 5.9.3 | `npm ci --ignore-scripts` then `node_modules/.bin/tsc` |
+| Host scripting | Python 3.14.3 tested, 3.12+ required | `python3 contracts/generate.py --check` |
+| Containers | Rootless Podman 5.8.1, podman-compose 1.5.0 via uvx | `./verify F1` |
+| Storage | PostgreSQL 17.7 alpine, JDBC 42.7.8 | [Compose image digests](deploy/local/compose.yaml) |
+| Identity | Keycloak 26.4.7 in local development mode | Loopback discovery for the synthetic realm in F1 |
+
+The project-local psql runner applies numbered migrations transactionally, under a PostgreSQL advisory lock. Reserve 001–009 for integration, 010–019 for accounting, 020–029 for identity and 030–039 for the bank day. Name each file `NNN_description.sql`. Append forward changes to applied migrations. Missing files, duplicate numbers and modified checksums fail the run. Test upgrades on a restored copy. The simulation run registry anchors composite foreign keys.
+
+## Local workspaces
+
+Run these commands from the checkout. The first start downloads the pinned images. Each new workspace gets random credentials, separate loopback ports, its own realm and volumes. Only use synthetic data. The local development database owner is privileged. Do not deploy this development profile on a shared or public host.
+
+```sh
+deploy/local/bank lab create
+deploy/local/bank lab status
+deploy/local/bank lab sql -c 'TABLE public.bank_migrations'
+deploy/local/bank lab restart
+deploy/local/bank lab backup > .local/lab.dump
+deploy/local/bank recovery create
+deploy/local/bank recovery restore < .local/lab.dump
+```
+
+Use `down` to stop a workspace and retain volumes, then `up` to restart it. Only restore a trusted dump into a fresh workspace without writers. The snapshot covers the bank database only. The Keycloak realm has separate local storage. Reset a disposable workspace with `deploy/local/bank recovery destroy egsim_recovery` and create it again. Destroy removes the named project's volumes. Preserve any required backups outside its directory first. Generated credentials in `.local/`, local dumps and evidence must stay private.
+
+## Evidence and open gates
+
+Run `./verify F0` for contract regeneration, compatibility refusal, recovery and repeatable builds. Run `./verify F1` to create two temporary projects, exercise scoped keys, test restart and restore, then destroy only these projects. A failed or unavailable check blocks approval. See [execution cards](TICKETS.md) for subsequent commands. Local F1 checks neither writer failover nor point-in-time log replay. Those remain R1 targets. No release status is implied.
+
+EG01 and EG07 refer to the [control register](EGYPT.md). F0 and F1 use API v1, ORG-1 and a synthetic two-branch fixture. The integration lead owns the bundle. Platform review covers client interoperability. Accounting review covers persistence. Public branding, operational authentication, hardening and legal applicability require separate reviews.
