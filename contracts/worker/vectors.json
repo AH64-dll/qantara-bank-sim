@@ -1,0 +1,150 @@
+{
+  "service": {
+    "name": "bank.worker.v1.WorkerControl",
+    "methods": [
+      {
+        "name": "StartRun",
+        "fullName": "bank.worker.v1.WorkerControl/StartRun",
+        "requestType": "bank.worker.v1.RunCommand",
+        "responseType": "bank.worker.v1.RunStatus"
+      },
+      {
+        "name": "PauseRun",
+        "fullName": "bank.worker.v1.WorkerControl/PauseRun",
+        "requestType": "bank.worker.v1.RunCommand",
+        "responseType": "bank.worker.v1.RunStatus"
+      },
+      {
+        "name": "ResumeRun",
+        "fullName": "bank.worker.v1.WorkerControl/ResumeRun",
+        "requestType": "bank.worker.v1.RunCommand",
+        "responseType": "bank.worker.v1.RunStatus"
+      },
+      {
+        "name": "GetRunStatus",
+        "fullName": "bank.worker.v1.WorkerControl/GetRunStatus",
+        "requestType": "bank.worker.v1.RunCommand",
+        "responseType": "bank.worker.v1.RunStatus"
+      }
+    ]
+  },
+  "states": [
+    { "name": "STATE_UNSPECIFIED", "number": 0 },
+    { "name": "RUNNING", "number": 1 },
+    { "name": "DRAINING", "number": 2 },
+    { "name": "PAUSED", "number": 3 },
+    { "name": "COMPLETED", "number": 4 },
+    { "name": "FAILED", "number": 5 }
+  ],
+  "commands": [
+    {
+      "id": "cmd_zero",
+      "run_id": "",
+      "command_id": "",
+      "expected_run_version": "0"
+    },
+    {
+      "id": "cmd_start",
+      "run_id": "run-7",
+      "command_id": "cmd-start-001",
+      "expected_run_version": "0"
+    },
+    {
+      "id": "cmd_pause",
+      "run_id": "run-7",
+      "command_id": "cmd-pause-002",
+      "expected_run_version": "42"
+    },
+    {
+      "id": "cmd_high_bit",
+      "run_id": "run-u64-high",
+      "command_id": "cmd-u64-2pow63",
+      "expected_run_version": "9223372036854775808"
+    },
+    {
+      "id": "cmd_max_u64",
+      "run_id": "run-u64-max",
+      "command_id": "cmd-u64-max",
+      "expected_run_version": "18446744073709551615"
+    },
+    {
+      "id": "cmd_utf8",
+      "run_id": "run-eg-01",
+      "command_id": "امر-تشغيل-001",
+      "expected_run_version": "7"
+    }
+  ],
+  "statuses": [
+    {
+      "id": "status_zero",
+      "run_id": "",
+      "version": "0",
+      "state": "STATE_UNSPECIFIED",
+      "state_number": 0,
+      "committed_ordinal": "0",
+      "checkpoint_ref": ""
+    },
+    {
+      "id": "status_running",
+      "run_id": "run-7",
+      "version": "1",
+      "state": "RUNNING",
+      "state_number": 1,
+      "committed_ordinal": "100",
+      "checkpoint_ref": "chk-run-7-000100"
+    },
+    {
+      "id": "status_draining",
+      "run_id": "run-7",
+      "version": "2",
+      "state": "DRAINING",
+      "state_number": 2,
+      "committed_ordinal": "9223372036854775807",
+      "checkpoint_ref": "chk-run-7-max-i64"
+    },
+    {
+      "id": "status_paused",
+      "run_id": "run-7",
+      "version": "9223372036854775808",
+      "state": "PAUSED",
+      "state_number": 3,
+      "committed_ordinal": "9223372036854775808",
+      "checkpoint_ref": "chk-run-7-highbit"
+    },
+    {
+      "id": "status_completed",
+      "run_id": "run-7",
+      "version": "18446744073709551615",
+      "state": "COMPLETED",
+      "state_number": 4,
+      "committed_ordinal": "18446744073709551615",
+      "checkpoint_ref": "chk-run-7-max-u64"
+    },
+    {
+      "id": "status_failed",
+      "run_id": "run-eg-01",
+      "version": "9",
+      "state": "FAILED",
+      "state_number": 5,
+      "committed_ordinal": "300000",
+      "checkpoint_ref": "نقطة-فحص-09"
+    }
+  ],
+  "invalid_wire": [
+    {
+      "id": "truncated_varint",
+      "target": "RunCommand",
+      "hex": "188080"
+    },
+    {
+      "id": "truncated_length_delimited",
+      "target": "RunCommand",
+      "hex": "0a056162"
+    },
+    {
+      "id": "invalid_utf8_string",
+      "target": "RunStatus",
+      "hex": "0a02fffe"
+    }
+  ]
+}

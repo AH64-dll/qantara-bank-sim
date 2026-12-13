@@ -18,6 +18,7 @@ for pass in 1 2; do
     npm ci --ignore-scripts --no-audit --no-fund
     mkdir -p build
     node acceptance/F0/spec.mjs
+    contracts/worker/check
     python3 acceptance/F0/check.py prepare
     ./gradlew --no-build-cache jar contractSample
     go build -trimpath -buildvcs=false -o build/go-sample ./contracts/samples/go
@@ -25,7 +26,7 @@ for pass in 1 2; do
     node_modules/.bin/tsc
     node build/ts/contracts/samples/ts/decode.js
     python3 acceptance/F0/check.py compare
-    sha256sum build/libs/*.jar build/go-sample build/ts/contracts/samples/ts/decode.js build/{java,ts,go}.json > "$EVIDENCE/pass-$pass"
+    sha256sum contracts/worker/build/{go-worker-proof,java-summary.json,go-summary.json} build/libs/*.jar build/go-sample build/ts/contracts/samples/ts/decode.js build/{java,ts,go}.json > "$EVIDENCE/pass-$pass"
 done
 diff -u "$EVIDENCE/pass-1" "$EVIDENCE/pass-2"
 echo 'F0 artifacts and decoded results reproduced.'

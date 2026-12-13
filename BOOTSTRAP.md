@@ -6,6 +6,7 @@ The supported development host for this revision is Linux x86-64 with Bash and G
 | --- | --- | --- |
 | Java | Temurin JDK 21.0.12+8, Gradle 8.14.3, Jackson 2.20.1, JUnit BOM 5.13.4 | `./gradlew jar contractSample` after generating vectors |
 | Go | 1.26.4 | `go build ./contracts/samples/go` with an explicit output path |
+| Worker wire protocol | protoc 3.25.9, grpc-java 1.86.0, grpc-go 1.86.0 | [Generated client tests](contracts/worker/README.md) |
 | Node | 24.18.0, npm 11.16.0, TypeScript 5.9.3 | `npm ci --ignore-scripts` then `node_modules/.bin/tsc` |
 | Host scripting | Python 3.14.3 tested, 3.12+ required | `python3 contracts/generate.py --check` |
 | Containers | Rootless Podman 5.8.1, podman-compose 1.5.0 via uvx | `./verify F1` |

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROTO_FILE="$REPO_ROOT/contracts/worker.proto"
+LOCAL_DIR="$SCRIPT_DIR/.local"
+BUILD_DIR="$SCRIPT_DIR/build"
+
+# Prerequisite checks (exit 2 on missing/unsupported environment)
+os_name="$(uname -s)"
+arch_name="$(uname -m)"
+if [[ "$os_name" != "Linux" || "$arch_name" != "x86_64" ]]; then
+    echo "UNSUPPORTED: contracts/worker/check pins Linux x86_64 protoc binaries (found $os_name $arch_name)" >&2
+    exit 2
+fi
+
+if [[ ! -f "$PROTO_FILE" ]]; then
+    echo "Missing contract definition: $PROTO_FILE" >&2
+    exit 2
+fi
+
+if [[ -n "${JAVA_HOME:-}" ]]; then
+    export PATH="$JAVA_HOME/bin:$PATH"
+else
+    if ! command -v javac >/dev/null 2>&1 || ! javac -version 2>&1 | grep -q '^javac 21\.'; then
+        for candidate in /usr/lib/jvm/java-21* "$HOME"/tools/jdk-21* "$HOME"/jdks/jdk-21*; do
+            if [[ -x "$candidate/bin/javac" ]]; then
+                export JAVA_HOME="$candidate"
+                export PATH="$JAVA_HOME/bin:$PATH"
+                break
+            fi
+        done
+    fi
+fi
+
+for tool in python3 go javac java diff sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+done
+
+javac -version 2>&1 | grep -q '^javac 21\.' || { echo "Set JAVA_HOME to JDK 21 (found: $(javac -version 2>&1))" >&2; exit 2; }
+
+export GOTOOLCHAIN=local
+export GOFLAGS="-modcacherw"
+export GOPATH="$LOCAL_DIR/gopath"
+export GOMODCACHE="$LOCAL_DIR/gomodcache"
+export GOCACHE="$LOCAL_DIR/gocache"
+mkdir -p "$GOPATH" "$GOMODCACHE" "$GOCACHE" "$LOCAL_DIR/bin"
+
+# 1. Fetch & SHA-256 verify pinned Maven Central tools and Java protobuf/gRPC JARs
+CP="$(python3 "$SCRIPT_DIR/fetch_maven.py" --classpath)"
+PROTOC="$LOCAL_DIR/maven/protoc-3.25.9-linux-x86_64.exe"
+PROTOC_GEN_GRPC_JAVA="$LOCAL_DIR/maven/protoc-gen-grpc-java-1.86.0-linux-x86_64.exe"
+
+# 2. Build pinned Go protoc plugins into ignored .local/bin using locked go.mod/go.sum
+GO_TOOLS_STAMP="$LOCAL_DIR/bin/.go-tools.sha256"
+PROTOC_GEN_GO="$LOCAL_DIR/bin/protoc-gen-go"
+PROTOC_GEN_GO_GRPC="$LOCAL_DIR/bin/protoc-gen-go-grpc"
+WANT_STAMP="$(sha256sum "$SCRIPT_DIR/go.mod" "$SCRIPT_DIR/go.sum" | sha256sum | awk '{print $1}')"
+HAVE_STAMP="$(cat "$GO_TOOLS_STAMP" 2>/dev/null || true)"
+
+if [[ ! -x "$PROTOC_GEN_GO" || ! -x "$PROTOC_GEN_GO_GRPC" || "$HAVE_STAMP" != "$WANT_STAMP" ]]; then
+    (
+        cd "$SCRIPT_DIR"
+        go build -mod=readonly -trimpath -buildvcs=false -o "$PROTOC_GEN_GO" google.golang.org/protobuf/cmd/protoc-gen-go
+        go build -mod=readonly -trimpath -buildvcs=false -o "$PROTOC_GEN_GO_GRPC" google.golang.org/grpc/cmd/protoc-gen-go-grpc
+    )
+    printf '%s\n' "$WANT_STAMP" > "$GO_TOOLS_STAMP"
+fi
+
+# 3. Clean ignored build directory and generate Java & Go protobuf/gRPC bindings
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR/java" "$BUILD_DIR/go" "$BUILD_DIR/classes"
+
+"$PROTOC" \
+    -I "$REPO_ROOT/contracts" \
+    --java_out="$BUILD_DIR/java" \
+    --plugin="protoc-gen-grpc-java=$PROTOC_GEN_GRPC_JAVA" \
+    --grpc-java_out="$BUILD_DIR/java" \
+    --plugin="protoc-gen-go=$PROTOC_GEN_GO" \
+    --go_out="$BUILD_DIR/go" \
+    --go_opt=module=bank \
+    --plugin="protoc-gen-go-grpc=$PROTOC_GEN_GO_GRPC" \
+    --go-grpc_out="$BUILD_DIR/go" \
+    --go-grpc_opt=module=bank \
+    "$PROTO_FILE"
+
+for expected in \
+    "$BUILD_DIR/java/bank/worker/v1/RunCommand.java" \
+    "$BUILD_DIR/java/bank/worker/v1/RunStatus.java" \
+    "$BUILD_DIR/java/bank/worker/v1/WorkerControlGrpc.java" \
+    "$BUILD_DIR/go/simulation/worker/v1/worker.pb.go" \
+    "$BUILD_DIR/go/simulation/worker/v1/worker_grpc.pb.go"; do
+    [[ -f "$expected" ]] || { echo "Missing generated binding: $expected" >&2; exit 1; }
+done
+
+# 4. Compile Java generated bindings + proof harness on JDK 21
+mapfile -t JAVA_SOURCES < <(find "$BUILD_DIR/java" -name '*.java' | sort)
+javac --release 21 -encoding UTF-8 -cp "$CP" -d "$BUILD_DIR/classes" \
+    "${JAVA_SOURCES[@]}" \
+    "$SCRIPT_DIR/java/WorkerProof.java"
+
+# 5. Java emit + in-process WorkerControl gRPC & signature proof
+java -cp "$BUILD_DIR/classes:$CP" bank.worker.proof.WorkerProof \
+    emit "$SCRIPT_DIR/vectors.json" "$BUILD_DIR"
+
+# 6. Build Go proof binary against generated bindings and run cross-language + bufconn gRPC proof
+(
+    cd "$SCRIPT_DIR"
+    go build -mod=readonly -trimpath -buildvcs=false -o "$BUILD_DIR/go-worker-proof" ./go
+)
+"$BUILD_DIR/go-worker-proof" "$SCRIPT_DIR/vectors.json" "$BUILD_DIR"
+
+# 7. Java decode & byte-for-byte wire comparison of Go->Java and Java->Go->Java outputs
+java -cp "$BUILD_DIR/classes:$CP" bank.worker.proof.WorkerProof \
+    verify "$SCRIPT_DIR/vectors.json" "$BUILD_DIR"
+
+# 8. Assert identical canonical service, enum, and wire summaries across Java and Go
+diff -u "$BUILD_DIR/java-summary.json" "$BUILD_DIR/go-summary.json"
+
+echo "worker control protocol proof passed ($("$PROTOC" --version), $("$PROTOC_GEN_GO" --version), protoc-gen-go-grpc $("$PROTOC_GEN_GO_GRPC" --version | awk '{print $NF}'))"

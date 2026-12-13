@@ -1,0 +1,102 @@
+{
+  "repository": "https://repo1.maven.org/maven2/",
+  "platform": "linux-x86_64",
+  "artifacts": [
+    {
+      "name": "protoc-3.25.9-linux-x86_64.exe",
+      "path": "com/google/protobuf/protoc/3.25.9/protoc-3.25.9-linux-x86_64.exe",
+      "sha256": "277c8548ead748ac3e600d3b860f114d36a1311dff29568cd95115ad65f59e2f",
+      "executable": true
+    },
+    {
+      "name": "protoc-gen-grpc-java-1.86.0-linux-x86_64.exe",
+      "path": "io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-linux-x86_64.exe",
+      "sha256": "d3371fe26b3682a8c6b4d740e8db512e43cb5e80efdb7efe91b6b191bb1ce07e",
+      "executable": true
+    },
+    {
+      "name": "protobuf-java-3.25.9.jar",
+      "path": "com/google/protobuf/protobuf-java/3.25.9/protobuf-java-3.25.9.jar",
+      "sha256": "df18b719cd0c5a11e569013216cc9de47a0a954adeede685c0f98ce4c42d4d1a",
+      "executable": false
+    },
+    {
+      "name": "grpc-api-1.86.0.jar",
+      "path": "io/grpc/grpc-api/1.86.0/grpc-api-1.86.0.jar",
+      "sha256": "3e048f3dc30deafb3e0439c6fdcedd52147aa410085d34284200a2f561938817",
+      "executable": false
+    },
+    {
+      "name": "grpc-stub-1.86.0.jar",
+      "path": "io/grpc/grpc-stub/1.86.0/grpc-stub-1.86.0.jar",
+      "sha256": "ff4a45fa9bfbedf9f5cda3a2e9834d4da5ed32fc9ed003cc0823d69cd00a65f4",
+      "executable": false
+    },
+    {
+      "name": "grpc-protobuf-1.86.0.jar",
+      "path": "io/grpc/grpc-protobuf/1.86.0/grpc-protobuf-1.86.0.jar",
+      "sha256": "ae40df2c07a21df6d0a89620fe2e1956bf7054b3778bd67c45d0a32089703d4e",
+      "executable": false
+    },
+    {
+      "name": "grpc-protobuf-lite-1.86.0.jar",
+      "path": "io/grpc/grpc-protobuf-lite/1.86.0/grpc-protobuf-lite-1.86.0.jar",
+      "sha256": "cb88d44187f2cdddccf590953b4cc132342fd61e42e48722061b251e61ad033d",
+      "executable": false
+    },
+    {
+      "name": "grpc-core-1.86.0.jar",
+      "path": "io/grpc/grpc-core/1.86.0/grpc-core-1.86.0.jar",
+      "sha256": "52ae254adab51964b8b9493bdfdc89355c5459a04e63d3a4b7f964f31b74064f",
+      "executable": false
+    },
+    {
+      "name": "grpc-inprocess-1.86.0.jar",
+      "path": "io/grpc/grpc-inprocess/1.86.0/grpc-inprocess-1.86.0.jar",
+      "sha256": "9ee347f13940559831c0b140dd79de5e9e5ee396fec178ce382b4ece357dc928",
+      "executable": false
+    },
+    {
+      "name": "grpc-context-1.86.0.jar",
+      "path": "io/grpc/grpc-context/1.86.0/grpc-context-1.86.0.jar",
+      "sha256": "449dbd2f312f278cc0f75f46a7621f51de0f56f7fe6808453083f19df9830906",
+      "executable": false
+    },
+    {
+      "name": "guava-33.7.2-jre.jar",
+      "path": "com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar",
+      "sha256": "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c",
+      "executable": false
+    },
+    {
+      "name": "failureaccess-1.0.3.jar",
+      "path": "com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar",
+      "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb",
+      "executable": false
+    },
+    {
+      "name": "jsr305-3.0.2.jar",
+      "path": "com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
+      "sha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+      "executable": false
+    },
+    {
+      "name": "error_prone_annotations-2.51.0.jar",
+      "path": "com/google/errorprone/error_prone_annotations/2.51.0/error_prone_annotations-2.51.0.jar",
+      "sha256": "51a6d8348c7e307e47183859c07597dc8a2899c5d1b6f18a471bccaa3203d5cf",
+      "executable": false
+    },
+    {
+      "name": "perfmark-api-0.27.0.jar",
+      "path": "io/perfmark/perfmark-api/0.27.0/perfmark-api-0.27.0.jar",
+      "sha256": "c7b478503ec524e55df19b424d46d27c8a68aeb801664fadd4f069b71f52d0f6",
+      "executable": false
+    },
+    {
+      "name": "annotations-api-6.0.53.jar",
+      "path": "org/apache/tomcat/annotations-api/6.0.53/annotations-api-6.0.53.jar",
+      "sha256": "253829d3c12b7381d1044fc22c6436cff025fe0d459e4a329413e560a7d0dd13",
+      "executable": false
+    }
+  ]
+}
