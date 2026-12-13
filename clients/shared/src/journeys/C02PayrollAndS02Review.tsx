@@ -71,76 +71,78 @@ export function C02PayrollAndS02Review({
             {locale === "ar" ? "إدخال مبلغ الرواتب والتوحيد الدقيق" : "Payroll Amount Entry & Normalization"}
           </h2>
 
-          <AmountField
-            id="c02-amount-input"
-            value={review.amountInput}
-            onChange={(nextVal) =>
-              setReview((prev) => ({
-                ...prev,
-                amountInput: nextVal
-              }))
-            }
-            testId="c02-amount"
-          />
-
-          {!matchesSubmission(review) && <p role="status">{t("c02.unsaved")}</p>}
-          <div className="cluster no-print">
-            <button
-              type="button"
-              className="btn btn--sm"
-              data-testid="load-sample-en"
-              onClick={() =>
+          <fieldset className="payroll-draft stack-md" disabled={review.state !== "PENDING_APPROVAL"}>
+            <AmountField
+              id="c02-amount-input"
+              value={review.amountInput}
+              onChange={(nextVal) =>
                 setReview((prev) => ({
                   ...prev,
-                  amountInput: "1,234.50"
+                  amountInput: nextVal
                 }))
               }
-            >
-              {t("c02.sample1234")}
-            </button>
+              testId="c02-amount"
+            />
 
-            <button
-              type="button"
-              className="btn btn--sm"
-              data-testid="load-sample-ar"
-              onClick={() =>
-                setReview((prev) => ({
-                  ...prev,
-                  amountInput: "١٬٢٣٤٫٥٠"
-                }))
-              }
-            >
-              {t("c02.sample1234Ar")}
-            </button>
+            {!matchesSubmission(review) && <p role="status">{t("c02.unsaved")}</p>}
+            <div className="cluster no-print">
+              <button
+                type="button"
+                className="btn btn--sm"
+                data-testid="load-sample-en"
+                onClick={() =>
+                  setReview((prev) => ({
+                    ...prev,
+                    amountInput: "1,234.50"
+                  }))
+                }
+              >
+                {t("c02.sample1234")}
+              </button>
 
-            <button
-              type="button"
-              className="btn btn--sm"
-              data-testid="load-sample-3000"
-              onClick={() =>
-                setReview((prev) => ({
-                  ...prev,
-                  amountInput: "3,000.00"
-                }))
-              }
-            >
-              {t("c02.sample3000")}
-            </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                data-testid="load-sample-ar"
+                onClick={() =>
+                  setReview((prev) => ({
+                    ...prev,
+                    amountInput: "١٬٢٣٤٫٥٠"
+                  }))
+                }
+              >
+                {t("c02.sample1234Ar")}
+              </button>
 
-            <button
-              type="button"
-              className="btn btn--sm btn--danger"
-              data-testid="load-sample-ambiguous"
-              onClick={() =>
-                setReview((prev) => ({
-                  ...prev,
-                  amountInput: "1,234,50"
-                }))
-              }
-            >
-              {t("c02.sampleAmbiguous")}
-            </button>
-          </div>
+              <button
+                type="button"
+                className="btn btn--sm"
+                data-testid="load-sample-3000"
+                onClick={() =>
+                  setReview((prev) => ({
+                    ...prev,
+                    amountInput: "3,000.00"
+                  }))
+                }
+              >
+                {t("c02.sample3000")}
+              </button>
+
+              <button
+                type="button"
+                className="btn btn--sm btn--danger"
+                data-testid="load-sample-ambiguous"
+                onClick={() =>
+                  setReview((prev) => ({
+                    ...prev,
+                    amountInput: "1,234,50"
+                  }))
+                }
+              >
+                {t("c02.sampleAmbiguous")}
+              </button>
+            </div>
+          </fieldset>
 
           <div className="cluster no-print">
             <button

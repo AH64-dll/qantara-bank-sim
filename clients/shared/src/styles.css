@@ -92,6 +92,13 @@ body {
 }
 
 /* Persistent EG01 simulation environment banner */
+.payroll-draft {
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
 .env-banner {
   background: var(--sim-bg);
   color: var(--sim-ink);
@@ -964,9 +971,22 @@ body {
 
 /* Print stylesheet: EG01 simulation banner & receipts/statements ALWAYS preserved */
 @media print {
+  html:lang(ar) { page: arabic; }
+
+  @page arabic {
+    @top-center {
+      content: "محاكاة · لا تُستخدم أموال حقيقية · SIM-CAIRO-01 · EG01";
+    }
+  }
+
   @page {
     size: A4 portrait;
     margin: 12mm;
+    @top-center {
+      content: "Simulation · No real funds · SIM-CAIRO-01 · EG01";
+      font: 700 9pt sans-serif;
+      color: #000;
+    }
   }
 
   html {
