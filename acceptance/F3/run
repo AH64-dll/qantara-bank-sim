@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+for tool in javac python3 curl sha256sum; do
+    command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+done
+javac -version 2>&1 | grep -q '^javac 21\.' || { echo 'Set JAVA_HOME to JDK 21' >&2; exit 2; }
+
+sha256sum db/organization/020_organization.sql db/controls/access/021_controls_access.sql \
+    identity/clients.json acceptance/fixtures/authority.json
+echo "F3 controls: EG03 EG05 EG07 EG09 · policy ORG-1 · owner Identity · reviewer Audit"
+
+python3 acceptance/F3/messages.py
+source deploy/local/test-db
+
+idp_fixture=$(mktemp)
+chmod 600 "$idp_fixture"
+cleanup_f3() {
+    rm -f "$idp_fixture"
+    cleanup_db
+}
+trap cleanup_f3 EXIT
+
+python3 identity/provision-local.py \
+    --env-file ".local/$BANK_WORKSPACE/private.env" \
+    --out-file "$idp_fixture"
+
+export BANK_F3_IDP_FIXTURE="$idp_fixture"
+
+echo "Running F3 JUnit suite against isolated PostgreSQL and Keycloak..."
+BANK_F3_RESTART_PHASE=SEED ./gradlew test --tests 'bank.access.*' --rerun-tasks
+
+echo "Restarting isolated PostgreSQL and Keycloak stack to verify persistence and idempotent migrations..."
+bank_stack restart
+
+echo "Verifying post-restart grant persistence, revocation retention, denial audit survival and OIDC auth..."
+BANK_F3_RESTART_PHASE=VERIFY ./gradlew test --tests 'bank.access.AccessRestartPersistenceTest' --rerun-tasks
+
+echo "F3 acceptance suite passed (DB isolation, mandates, delegation/revocation, Keycloak OIDC, governance/cases, post-restart persistence)."

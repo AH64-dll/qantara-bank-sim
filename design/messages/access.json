@@ -1,0 +1,122 @@
+{
+  "UNAUTHENTICATED": {
+    "en": "Access is not available. Please sign in again.",
+    "ar": "الوصول غير متاح حاليًا. يُرجى تسجيل الدخول من جديد."
+  },
+  "ACTOR_NOT_FOUND": {
+    "en": "Access is not available. Please sign in again.",
+    "ar": "الوصول غير متاح حاليًا. يُرجى تسجيل الدخول من جديد."
+  },
+  "ACTOR_INACTIVE": {
+    "en": "Access is not available. Please sign in again.",
+    "ar": "الوصول غير متاح حاليًا. يُرجى تسجيل الدخول من جديد."
+  },
+  "PERSON_INACTIVE": {
+    "en": "Access is not available. Please sign in again.",
+    "ar": "الوصول غير متاح حاليًا. يُرجى تسجيل الدخول من جديد."
+  },
+  "RUN_MISMATCH": {
+    "en": "This request cannot be completed in the current session. Please start again.",
+    "ar": "لا يمكن إتمام هذا الطلب في الجلسة الحالية. يُرجى البدء من جديد."
+  },
+  "NO_ACTIVE_GRANT": {
+    "en": "Access is not available for this request.",
+    "ar": "الوصول غير متاح لتنفيذ هذا الطلب."
+  },
+  "EXPLICIT_DENY": {
+    "en": "This request is not permitted.",
+    "ar": "هذا الطلب غير مسموح به."
+  },
+  "GRANT_EXPIRED": {
+    "en": "Access for this request is no longer valid. Please sign in again.",
+    "ar": "انتهت صلاحية الوصول لهذا الطلب. يُرجى تسجيل الدخول من جديد."
+  },
+  "GRANT_REVOKED": {
+    "en": "Access for this request is no longer available.",
+    "ar": "لم يعد الوصول لهذا الطلب متاحًا."
+  },
+  "PARENT_DELEGATION_INVALID": {
+    "en": "This request cannot be completed with the current authorization.",
+    "ar": "لا يمكن إتمام هذا الطلب بالتفويض الحالي."
+  },
+  "SCOPE_MISMATCH": {
+    "en": "This request is outside the available access for this session.",
+    "ar": "يتجاوز هذا الطلب نطاق الوصول المتاح في هذه الجلسة."
+  },
+  "MISSING_LIMIT": {
+    "en": "This request cannot be completed without a permitted limit.",
+    "ar": "لا يمكن إتمام هذا الطلب دون تحديد الحد المسموح."
+  },
+  "LIMIT_EXCEEDED": {
+    "en": "This request exceeds the permitted limit.",
+    "ar": "يتجاوز هذا الطلب الحد المسموح به."
+  },
+  "DAILY_CAP_EXCEEDED": {
+    "en": "This request exceeds the permitted daily limit.",
+    "ar": "يتجاوز هذا الطلب الحد اليومي المسموح به."
+  },
+  "SELF_APPROVAL": {
+    "en": "Another authorized person must approve this payment.",
+    "ar": "يجب أن يعتمد هذه الدفعة شخص آخر مخوّل بذلك."
+  },
+  "DUPLICATE_APPROVAL": {
+    "en": "Approval has already been recorded for this request.",
+    "ar": "تم تسجيل الموافقة على هذا الطلب بالفعل."
+  },
+  "STALE_REVISION": {
+    "en": "This information is no longer current. Please review the latest details and try again.",
+    "ar": "لم تعد هذه المعلومات محدّثة. يُرجى مراجعة أحدث التفاصيل والمحاولة مرة أخرى."
+  },
+  "MANDATE_NOT_FOUND": {
+    "en": "The required authorization is not available.",
+    "ar": "التفويض المطلوب غير متاح حاليًا."
+  },
+  "MANDATE_EXPIRED": {
+    "en": "The required authorization is no longer valid.",
+    "ar": "انتهت صلاحية التفويض المطلوب."
+  },
+  "MANDATE_REVOKED": {
+    "en": "The required authorization has been withdrawn.",
+    "ar": "تم سحب التفويض المطلوب."
+  },
+  "BOOK_MISMATCH": {
+    "en": "This request cannot be completed with the current selection. Please review the details and try again.",
+    "ar": "لا يمكن إتمام هذا الطلب مع الاختيار الحالي. يُرجى مراجعة التفاصيل والمحاولة مرة أخرى."
+  },
+  "QUORUM_NOT_MET": {
+    "en": "The required approvals have not yet been completed.",
+    "ar": "لم تُستكمل الموافقات المطلوبة بعد."
+  },
+  "CONFLICT_OF_INTEREST": {
+    "en": "This approval cannot be completed.",
+    "ar": "لا يمكن إتمام هذه الموافقة."
+  },
+  "CASE_ACCESS_DENIED": {
+    "en": "Access to this file is not available.",
+    "ar": "لا يمكن الوصول إلى هذا الملف."
+  },
+  "AUDIT_INDEPENDENCE_VIOLATION": {
+    "en": "This action cannot be completed.",
+    "ar": "لا يمكن تنفيذ هذا الإجراء."
+  },
+  "INVALID_DELEGATION": {
+    "en": "The delegation for this request is not valid.",
+    "ar": "التفويض الخاص بهذا الطلب غير صالح."
+  },
+  "OWNERSHIP_CYCLE": {
+    "en": "This request cannot be completed due to the current setup.",
+    "ar": "لا يمكن إتمام هذا الطلب بناءً على الإعداد الحالي."
+  },
+  "OWNERSHIP_EXCEEDS_ONE": {
+    "en": "The ownership details for this request are not valid.",
+    "ar": "تفاصيل الملكية الخاصة بهذا الطلب غير صالحة."
+  },
+  "BRANCH_CYCLE": {
+    "en": "This request cannot be completed due to the current structure.",
+    "ar": "لا يمكن إتمام هذا الطلب بناءً على الهيكل الحالي."
+  },
+  "INVALID_INPUT": {
+    "en": "Some details need correction. Please review and try again.",
+    "ar": "تحتاج بعض التفاصيل إلى تصحيح. يُرجى مراجعتها والمحاولة مرة أخرى."
+  }
+}

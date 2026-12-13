@@ -1,0 +1,82 @@
+{
+  "realm": "bank-sim",
+  "policy": "ORG-1",
+  "simulationNotice": {
+    "en": "Synthetic bank simulation — test-only identities",
+    "ar": "محاكاة مصرفية افتراضية — هويات اختبارية فقط"
+  },
+  "clients": [
+    {
+      "clientId": "bank-web",
+      "name": "Synthetic Bank Web · بوابة البنك الافتراضي",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:*"],
+      "attributes": {
+        "access.token.lifespan": "300",
+        "client.session.idle.timeout": "600",
+        "client.session.max.lifespan": "1800"
+      }
+    },
+    {
+      "clientId": "bank-ops",
+      "name": "Operations Console · منصة العمليات",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:*"],
+      "attributes": {
+        "access.token.lifespan": "180",
+        "client.session.idle.timeout": "300",
+        "client.session.max.lifespan": "900"
+      }
+    },
+    {
+      "clientId": "bank-audit",
+      "name": "Independent Audit & Oversight · المراجعة والرقابة المستقلة",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:*"],
+      "attributes": {
+        "access.token.lifespan": "180",
+        "client.session.idle.timeout": "300",
+        "client.session.max.lifespan": "900"
+      }
+    },
+    {
+      "clientId": "bank-kiosk",
+      "name": "Shared Kiosk · جهاز الخدمة الذاتية",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:*"],
+      "attributes": {
+        "access.token.lifespan": "120",
+        "client.session.idle.timeout": "120",
+        "client.session.max.lifespan": "300"
+      }
+    },
+    {
+      "clientId": "bank-worker",
+      "name": "Simulation Worker · عامل المحاكاة",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "attributes": {
+        "access.token.lifespan": "180"
+      }
+    }
+  ]
+}
