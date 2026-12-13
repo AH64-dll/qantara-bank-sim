@@ -35,3 +35,7 @@ Use `down` to stop a workspace and retain volumes, then `up` to restart it. Only
 Run `./verify F0` for contract regeneration, compatibility refusal, recovery and repeatable builds. Run `./verify F1` to create two temporary projects, exercise scoped keys, test restart and restore, then destroy only these projects. A failed or unavailable check blocks approval. See [execution cards](TICKETS.md) for subsequent commands. Local F1 checks neither writer failover nor point-in-time log replay. Those remain R1 targets. No release status is implied.
 
 EG01 and EG07 refer to the [control register](EGYPT.md). F0 and F1 use API v1, ORG-1 and a synthetic two-branch fixture. The integration lead owns the bundle. Platform review covers client interoperability. Accounting review covers persistence. Public branding, operational authentication, hardening and legal applicability require separate reviews.
+
+### Reproduce a reviewed commit
+
+Run `acceptance/verify-export F0` or `acceptance/verify-export F1` to verify a clean archive of the current local commit even while unrelated work is in progress. The runner copies evidence back to the original checkout. It excludes all uncommitted changes. Local restore accepts only an unchanged workspace, imports into a separate staging database and checks the migration chain there. On promotion, PostgreSQL retains the prior empty database as `bank_before_restore` until that project is destroyed.

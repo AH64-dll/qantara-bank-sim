@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 bank=deploy/local/bank
+python3 acceptance/F1/migration_test.py
+grep -E "^\| EG0(1|7) " EGYPT.md
+echo "F1 local · owner Platform · reviewer Accounting · two-branch-payroll-v1 · ORG-1 · private and cloud excluded"
 suffix=$(python3 -c 'import secrets;print(secrets.token_hex(5))')
 a="qa${suffix}a"
 b="qa${suffix}b"
@@ -48,6 +51,11 @@ fingerprint() {
     "$bank" "$1" sql -c 'SELECT * FROM integration.run ORDER BY id; SELECT * FROM integration.outbox ORDER BY run,id; TABLE integration.consumer_inbox ORDER BY run,consumer,event; TABLE public.bank_migrations ORDER BY version; TABLE integration.request_result ORDER BY run,principal,operation,request_key;' | sha256sum | cut -d' ' -f1
 }
 original=$(fingerprint "$a")
+# Inject checksum drift into disposable B only, before it is reset.
+"$bank" "$b" sql -c "UPDATE public.bank_migrations SET digest='invalid' WHERE version=1"
+if "$bank" "$b" migrate 2>"$EVIDENCE/drift.txt"; then exit 1; fi
+grep -q 'Missing or modified applied migration' "$EVIDENCE/drift.txt"
+"$bank" "$b" backup >"$EVIDENCE/incompatible.dump"
 second=$(fingerprint "$b")
 [[ "$original" != "$second" ]]
 "$bank" "$a" backup >"$EVIDENCE/a.dump"
@@ -65,6 +73,8 @@ unchanged=$(fingerprint "$b")
 empty=$(fingerprint "$b")
 if "$bank" "$b" restore < /dev/null 2>"$EVIDENCE/corrupt.txt"; then exit 1; fi
 grep -q 'pg_restore: error:' "$EVIDENCE/corrupt.txt"
+if "$bank" "$b" restore <"$EVIDENCE/incompatible.dump" 2>"$EVIDENCE/rejected.txt"; then exit 1; fi
+grep -q 'Missing or modified applied migration' "$EVIDENCE/rejected.txt"
 preserved=$(fingerprint "$b")
 [[ "$empty" = "$preserved" ]]
 "$bank" "$b" restore <"$EVIDENCE/a.dump"

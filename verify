@@ -22,13 +22,14 @@ mkdir -p "$EVIDENCE"
 trap 'echo "exit=$?" >> "$EVIDENCE/result"' EXIT
 {
     echo "command=./verify $ticket"
-    echo "revision=$(git rev-parse HEAD 2>/dev/null || echo unpacked)"
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "revision=${BANK_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unpacked)}"
+    if [[ -z "${BANK_SOURCE_REVISION:-}" ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git status --short
         git ls-files -co --exclude-standard -z | sort -z | while IFS= read -r -d "" file; do
             if [[ -f "$file" && ! -L "$file" ]]; then sha256sum -- "$file"; fi
         done | sha256sum
     fi
+    if [[ -n "${BANK_SOURCE_REVISION:-}" ]]; then echo "source=git-archive"; fi
     uname -sm
     sha256sum contracts/examples/manifest.json
     "$suite"
