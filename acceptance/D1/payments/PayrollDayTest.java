@@ -126,10 +126,12 @@ class PayrollDayTest {
                             id("cashB"), "CORP-A-001", new Money("EGP", "500001")))).code());
             payments.withdrawCash(ctx("cash", "withdraw"), new CashWithdrawalRequest("wd-001",
                     id("cashB"), "EMP-B-001", new Money("EGP", "50000")));
-            var closing = new com.fasterxml.jackson.databind.ObjectMapper()
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            var actual = new TreeMap<String, String>();
+            var closing = mapper
                     .readTree(Path.of("acceptance/fixtures/payroll.json").toFile()).required("closing");
             for (String key : List.of("company", "employee")) {
-                assertEquals(closing.required(key).asLong(), PositionService.getPosition(db, id("run"), id(key)).orElseThrow().booked());
+                actual.put(key, Long.toString(PositionService.getPosition(db, id("run"), id(key)).orElseThrow().booked()));
             }
             for (String key : List.of("cashA", "cashB")) {
                 assertTrue(payments.verifyCashUnitBalance(id("run"), id(key)));
@@ -138,7 +140,7 @@ class PayrollDayTest {
                     ps.setObject(2, id(key));
                     try (var rs = ps.executeQuery()) {
                         assertTrue(rs.next());
-                        assertEquals(closing.required(key).asLong(), rs.getLong(1));
+                        actual.put(key, rs.getString(1));
                     }
                 }
             }
@@ -149,12 +151,27 @@ class PayrollDayTest {
                     while (rs.next()) {
                         sides++;
                         assertEquals(4, rs.getInt(3));
-                        assertEquals(closing.required("D".equals(rs.getString(1)) ? "grossDebits" : "grossCredits").asLong(), rs.getLong(2));
+                        actual.put("D".equals(rs.getString(1)) ? "grossDebits" : "grossCredits", rs.getString(2));
                     }
                     assertEquals(2, sides);
                 }
             }
 
+            try (var ps = db.prepareStatement("""
+                    SELECT g.code, sum(CASE WHEN l.side='D' THEN l.amount ELSE -l.amount END)
+                    FROM ledger.line l JOIN ledger.gl_account g ON g.run=l.run AND g.id=l.gl
+                    WHERE l.run=? AND g.code IN ('1020','3010') GROUP BY g.code
+                    """)) {
+                ps.setObject(1, id("run"));
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        boolean cash = "1020".equals(rs.getString(1));
+                        actual.put(cash ? "totalCash" : "capital",
+                                (cash ? rs.getBigDecimal(2) : rs.getBigDecimal(2).negate()).toPlainString());
+                    }
+                }
+            }
+            assertEquals(closing, mapper.valueToTree(actual));
             // Further exercises run after proving the immutable golden closing balances.
             var reversal = payments.requestReversal(ctx("operator", "reverse"), id("instruction"),
                     new ReversalRequest("rev-001", new Money("EGP", "10000"), "تصحيح"), "item-001");
@@ -180,6 +197,11 @@ class PayrollDayTest {
                     new ApprovalRequest(1, "APPROVE")).posted());
             assertEquals(400000, PositionService.getPosition(db, id("run"), id("company")).orElseThrow().booked());
             assertEquals(550000, PositionService.getPosition(db, id("run"), id("employee")).orElseThrow().booked());
+            mapper.writerWithDefaultPrettyPrinter().writeValue(file.resolveSibling("report.json").toFile(),
+                    Map.of("expectedPiastres", closing, "actualPiastres", actual,
+                            "approvalPostingCountAfterRestart", replay.postingIds().size(),
+                            "policy", "ORG-1", "controls", List.of("EG04", "EG07", "EG09"),
+                            "skippedChecks", List.of()));
         }
     }
 }
