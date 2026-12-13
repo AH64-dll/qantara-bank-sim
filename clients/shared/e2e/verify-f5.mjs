@@ -403,7 +403,8 @@ async function assertA4PrintLayout(page, { locale, label, pdfPath }) {
     assert.ok(pdfBuf.subarray(0, 5).toString("ascii") === "%PDF-", `Invalid PDF header at ${pdfPath}`);
     assert.ok(pdfBuf.length > 10_000, `Unexpectedly small PDF at ${pdfPath}: ${pdfBuf.length} bytes`);
     const bboxRes = spawnSync("pdftotext", ["-bbox", pdfPath, "-"], { encoding: "utf8" });
-    if (bboxRes.status === 0) {
+    assert.equal(bboxRes.status, 0, bboxRes.error?.message ?? bboxRes.stderr);
+    {
       const xml = bboxRes.stdout;
       const pages = [...xml.matchAll(/<page width="([0-9.]+)" height="([0-9.]+)">([\s\S]*?)<\/page>/g)].map(
         (m) => ({
@@ -422,11 +423,11 @@ async function assertA4PrintLayout(page, { locale, label, pdfPath }) {
       );
       assert.ok(pages.length >= 1, `No pages extracted from ${path.basename(pdfPath)}`);
       const allWords = pages.flatMap((p) => p.words.map((w) => ({ ...w, pageWidth: p.width })));
-      const joinedText = allWords.map((w) => w.text).join(" ");
-      assert.ok(
-        joinedText.includes("SIM-CAIRO-01") && joinedText.includes("EG01"),
-        `PDF ${path.basename(pdfPath)} missing EG01 simulation identifier`
-      );
+      for (const [index, page] of pages.entries()) {
+        const header = page.words.filter((word) => word.yMax < 34).map((word) => word.text).join(" ");
+        assert.ok(header.includes("SIM-CAIRO-01") && header.includes("EG01"),
+          `PDF ${path.basename(pdfPath)} page ${index + 1} missing simulation header: ${header}`);
+      }
       const totalWord = allWords.find((w) => w.text.includes(expectedTotal));
       assert.ok(
         totalWord && totalWord.xMin >= 0 && totalWord.xMax <= totalWord.pageWidth,
@@ -710,6 +711,8 @@ async function run() {
       (await page.getByTestId("c02-receipt-posting-ref").textContent())?.trim(),
       "post-19"
     );
+    assert.ok(await page.getByTestId("c02-amount").isDisabled());
+    assert.ok(await page.getByTestId("load-sample-en").isDisabled());
     recordCheck("narrow-mobile-approval-and-dual-signatory-post", {
       viewport: "390x844",
       postingRef: "post-19"
