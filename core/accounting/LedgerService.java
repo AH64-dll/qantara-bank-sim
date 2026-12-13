@@ -7,6 +7,7 @@ import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDate;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -148,6 +150,16 @@ public final class LedgerService {
         String payloadDigest,
         Map<UUID, AccountPosition> preLockedPositions
     ) {
+        return postInternal(conn, request, payloadDigest, preLockedPositions, null);
+    }
+
+    private static PostingResult postInternal(
+        Connection conn,
+        PostingRequest request,
+        String payloadDigest,
+        Map<UUID, AccountPosition> preLockedPositions,
+        UUID authorizedSettlementPairId
+    ) {
         // 1. Validate pure structural invariants before touching DB rows.
         validateRequestStructure(request);
 
@@ -226,6 +238,9 @@ public final class LedgerService {
             }
         }
 
+        // 7b. Serialize and enforce reciprocal pair single-use lifecycle after locking positions.
+        validateAndLockReciprocalPairs(conn, request, authorizedSettlementPairId);
+
         // 8. Compute deltas, check book alignment, overdraft bounds, and availability; assign monotonic account_seq.
         Map<UUID, Long> bookedDeltas = new HashMap<>();
         Map<UUID, Long> overdraftDeltas = new HashMap<>();
@@ -301,102 +316,137 @@ public final class LedgerService {
             }
         }
 
-        // 9. Insert immutable journal, lines, and line details.
-        UUID journalId = deterministicJournalId(request.run(), request.effect());
-        insertJournal(conn, journalId, request, payloadDigest);
-
-        List<PostingResult.PostedLine> postedLines = new ArrayList<>(request.lines().size());
-        for (int i = 0; i < request.lines().size(); i++) {
-            int seq = i + 1;
-            PostingLine line = request.lines().get(i);
-            ChartCatalog.GlAccount gl = resolvedGls.get(i);
-            Integer acctSeq = assignedAccountSeqs[i];
-            insertLine(conn, request, journalId, seq, gl.id(), line, acctSeq);
-            for (LineDetailRef detail : line.details()) {
-                insertLineDetail(conn, request, journalId, seq, detail);
-            }
-            postedLines.add(new PostingResult.PostedLine(
-                seq, gl.id(), line.glCode(), line.book(), line.branchId(),
-                line.accountId(), line.cashUnitId(), line.side(), line.amount(), acctSeq
-            ));
+        // 9-10. Wrap all ledger and position writes in a savepoint so any caught
+        // Java or SQL failure leaves zero journal rows without matching positions.
+        Savepoint beforeWrite;
+        try {
+            beforeWrite = conn.setSavepoint();
+        } catch (SQLException ex) {
+            throw AccountingException.fromSql(ex, "post.savepoint");
         }
+        try {
+            // 9. Insert immutable journal, lines, and line details.
+            UUID journalId = deterministicJournalId(request.run(), request.effect());
+            insertJournal(conn, journalId, request, payloadDigest);
 
-        // Check the actual persisted dimensions before changing any position.
-        if (request.kind() == JournalKind.REVERSAL) {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT ledger.verify_reversal(j) FROM ledger.journal j WHERE run = ? AND id = ?")) {
-                ps.setObject(1, request.run());
-                ps.setObject(2, journalId);
-                ps.execute();
-            } catch (SQLException ex) {
-                throw AccountingException.fromSql(ex, "post.verifyReversal");
+            List<PostingResult.PostedLine> postedLines = new ArrayList<>(request.lines().size());
+            for (int i = 0; i < request.lines().size(); i++) {
+                int seq = i + 1;
+                PostingLine line = request.lines().get(i);
+                ChartCatalog.GlAccount gl = resolvedGls.get(i);
+                Integer acctSeq = assignedAccountSeqs[i];
+                insertLine(conn, request, journalId, seq, gl.id(), line, acctSeq);
+                for (LineDetailRef detail : line.details()) {
+                    insertLineDetail(conn, request, journalId, seq, detail);
+                }
+                postedLines.add(new PostingResult.PostedLine(
+                    seq, gl.id(), line.glCode(), line.book(), line.branchId(),
+                    line.accountId(), line.cashUnitId(), line.side(), line.amount(), acctSeq
+                ));
             }
-            // A matched J03 reversal extinguishes the original pair. Keep
-            // this state transition under the same locks as the journal.
-            for (UUID pair : request.lines().stream().flatMap(line -> line.details().stream())
-                    .filter(detail -> detail.targetKind() == LineDetailRef.TargetKind.PAIR)
-                    .map(LineDetailRef::targetId).distinct().sorted().toList()) {
-                try (var ps = conn.prepareStatement("""
-                        UPDATE ledger.reciprocal_pair SET state='REVERSED', version=version+1,
-                            updated_at=now(), actor=?, correlation=?
-                        WHERE run=? AND id=? AND state='OPEN'
-                        """)) {
-                    ps.setObject(1, request.actor());
-                    ps.setObject(2, request.correlation());
-                    ps.setObject(3, request.run());
-                    ps.setObject(4, pair);
-                    if (ps.executeUpdate() != 1) throw new AccountingException(
-                            AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Reversal requires an open pair");
+
+            // Check the actual persisted dimensions before changing any position.
+            if (request.kind() == JournalKind.REVERSAL) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT ledger.verify_reversal(j) FROM ledger.journal j WHERE run = ? AND id = ?")) {
+                    ps.setObject(1, request.run());
+                    ps.setObject(2, journalId);
+                    ps.execute();
                 } catch (SQLException ex) {
-                    throw AccountingException.fromSql(ex, "post.reversePair");
+                    throw AccountingException.fromSql(ex, "post.verifyReversal");
+                }
+                // A matched J03 reversal extinguishes only pairs referenced on 1120/2120 lines.
+                for (UUID pair : request.lines().stream()
+                        .filter(line -> isReciprocalGl(line.glCode()))
+                        .flatMap(line -> line.details().stream())
+                        .filter(detail -> detail.targetKind() == LineDetailRef.TargetKind.PAIR)
+                        .map(LineDetailRef::targetId).distinct().sorted().toList()) {
+                    try (var ps = conn.prepareStatement("""
+                            UPDATE ledger.reciprocal_pair SET state='REVERSED', version=version+1,
+                                updated_at=now(), actor=?, correlation=?
+                            WHERE run=? AND id=? AND state='OPEN'
+                            """)) {
+                        ps.setObject(1, request.actor());
+                        ps.setObject(2, request.correlation());
+                        ps.setObject(3, request.run());
+                        ps.setObject(4, pair);
+                        if (ps.executeUpdate() != 1) {
+                            throw new AccountingException(
+                                AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                                "Reversal requires an open pair"
+                            );
+                        }
+                    } catch (SQLException ex) {
+                        throw AccountingException.fromSql(ex, "post.reversePair");
+                    }
                 }
             }
-        }
 
-        // 10. Persist updated positions atomically in ascending account order.
-        if (!allAccounts.isEmpty()) {
-            String updatePosSql = """
-                UPDATE accounts.position
-                SET booked = ?, overdraft_utilized = ?, last_seq = ?,
-                    version = version + 1, updated_at = now(), actor = ?, correlation = ?
-                WHERE run = ? AND account = ?
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(updatePosSql)) {
-                for (UUID acctId : lockedPositions.keySet()) {
-                    if (!allAccounts.contains(acctId)) {
-                        continue;
+            // 10. Persist updated positions atomically in ascending account order.
+            if (!allAccounts.isEmpty()) {
+                String updatePosSql = """
+                    UPDATE accounts.position
+                    SET booked = ?, overdraft_utilized = ?, last_seq = ?,
+                        version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                    WHERE run = ? AND account = ?
+                    """;
+                try (PreparedStatement ps = conn.prepareStatement(updatePosSql)) {
+                    for (UUID acctId : lockedPositions.keySet()) {
+                        if (!allAccounts.contains(acctId)) {
+                            continue;
+                        }
+                        AccountPosition pos = lockedPositions.get(acctId);
+                        long newBooked = MoneyMath.addExact(pos.booked(), bookedDeltas.getOrDefault(acctId, 0L), "newBooked");
+                        long newOverdraft = MoneyMath.addExact(pos.overdraftUtilized(), overdraftDeltas.getOrDefault(acctId, 0L), "newOverdraft");
+                        int newLastSeq = nextSeqs.get(acctId);
+                        if (newBooked == pos.booked() && newOverdraft == pos.overdraftUtilized() && newLastSeq == pos.lastSeq()) {
+                            continue;
+                        }
+                        ps.setLong(1, newBooked);
+                        ps.setLong(2, newOverdraft);
+                        ps.setInt(3, newLastSeq);
+                        ps.setObject(4, request.actor());
+                        ps.setObject(5, request.correlation());
+                        ps.setObject(6, request.run());
+                        ps.setObject(7, acctId);
+                        if (ps.executeUpdate() != 1) {
+                            throw new AccountingException(
+                                AccountingException.ErrorCode.POSITION_NOT_FOUND,
+                                "Missing account position during update for account " + acctId
+                            );
+                        }
                     }
-                    AccountPosition pos = lockedPositions.get(acctId);
-                    long newBooked = MoneyMath.addExact(pos.booked(), bookedDeltas.getOrDefault(acctId, 0L), "newBooked");
-                    long newOverdraft = MoneyMath.addExact(pos.overdraftUtilized(), overdraftDeltas.getOrDefault(acctId, 0L), "newOverdraft");
-                    int newLastSeq = nextSeqs.get(acctId);
-                    if (newBooked == pos.booked() && newOverdraft == pos.overdraftUtilized() && newLastSeq == pos.lastSeq()) {
-                        continue;
-                    }
-                    ps.setLong(1, newBooked);
-                    ps.setLong(2, newOverdraft);
-                    ps.setInt(3, newLastSeq);
-                    ps.setObject(4, request.actor());
-                    ps.setObject(5, request.correlation());
-                    ps.setObject(6, request.run());
-                    ps.setObject(7, acctId);
-                    ps.executeUpdate();
+                } catch (SQLException ex) {
+                    throw AccountingException.fromSql(ex, "post.updatePositions");
                 }
-            } catch (SQLException ex) {
-                throw AccountingException.fromSql(ex, "post.updatePositions");
             }
-        }
 
-        return new PostingResult(
-            journalId,
-            request.effect(),
-            request.periodId(),
-            period.businessDate(),
-            request.postedAt(),
-            payloadDigest,
-            false,
-            List.copyOf(postedLines)
-        );
+            conn.releaseSavepoint(beforeWrite);
+            return new PostingResult(
+                journalId,
+                request.effect(),
+                request.periodId(),
+                period.businessDate(),
+                request.postedAt(),
+                payloadDigest,
+                false,
+                List.copyOf(postedLines)
+            );
+        } catch (RuntimeException | SQLException | Error failure) {
+            try {
+                conn.rollback(beforeWrite);
+                conn.releaseSavepoint(beforeWrite);
+            } catch (SQLException rollbackEx) {
+                failure.addSuppressed(rollbackEx);
+            }
+            if (failure instanceof RuntimeException re) {
+                throw re;
+            }
+            if (failure instanceof Error err) {
+                throw err;
+            }
+            throw AccountingException.fromSql((SQLException) failure, "post.releaseSavepoint");
+        }
     }
 
     /**
@@ -546,25 +596,14 @@ public final class LedgerService {
             return replay.get();
         }
 
-        String lockSql = """
-            SELECT id, run, instruction, source_book, destination_book, amount, state, original, version
-            FROM ledger.reciprocal_pair
-            WHERE run = ? AND id = ?
-            FOR UPDATE
-            """;
-        ReciprocalPairRecord pair;
-        try (PreparedStatement ps = conn.prepareStatement(lockSql)) {
-            ps.setObject(1, run);
-            ps.setObject(2, pairId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Unknown reciprocal pair " + pairId);
-                }
-                pair = mapReciprocalPair(rs);
-            }
-        } catch (SQLException ex) {
-            throw AccountingException.fromSql(ex, "settleReciprocalPair.lock");
-        }
+        // Follow canonical lock order: period (SHARE) -> positions (ASC) -> reciprocal_pair (FOR UPDATE).
+        PeriodService.lockPeriodShare(conn, run, settlementRequest.periodId());
+        Set<UUID> affectedAccounts = collectAffectedAccounts(conn, settlementRequest);
+        Map<UUID, AccountPosition> lockedPositions = affectedAccounts.isEmpty()
+            ? null
+            : PositionService.lockPositionsInOrder(conn, run, affectedAccounts);
+
+        ReciprocalPairRecord pair = lockReciprocalPair(conn, run, pairId);
 
         if (pair.state() != ReciprocalPairState.OPEN) {
             throw new AccountingException(
@@ -574,9 +613,32 @@ public final class LedgerService {
         }
 
         int payable = 0, receivable = 0;
+        BigInteger net1100SourceCredit = BigInteger.ZERO;
+        BigInteger net1100DestDebit = BigInteger.ZERO;
         for (PostingLine line : settlementRequest.lines()) {
-            if (!Set.of("2120", "1120").contains(line.glCode())) continue;
-            if (line.amount() != pair.amount() || !line.details().contains(LineDetailRef.pair(pairId))) {
+            if (!isReciprocalGl(line.glCode())) {
+                if (hasDetailKind(line, LineDetailRef.TargetKind.PAIR)) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair detail is only permitted on GL 1120 or 2120 (found GL " + line.glCode() + ")"
+                    );
+                }
+                if ("1100".equals(line.glCode())) {
+                    BigInteger amt = BigInteger.valueOf(line.amount());
+                    if (line.book() == pair.sourceBook()) {
+                        net1100SourceCredit = line.side() == Side.C
+                            ? net1100SourceCredit.add(amt)
+                            : net1100SourceCredit.subtract(amt);
+                    } else if (line.book() == pair.destinationBook()) {
+                        net1100DestDebit = line.side() == Side.D
+                            ? net1100DestDebit.add(amt)
+                            : net1100DestDebit.subtract(amt);
+                    }
+                }
+                continue;
+            }
+            UUID linePairId = requireSinglePairDetail(line);
+            if (line.amount() != pair.amount() || !pairId.equals(linePairId)) {
                 throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Wrong pair or amount");
             }
             if ("2120".equals(line.glCode()) && line.side() == Side.D && line.book() == pair.sourceBook()) payable++;
@@ -586,23 +648,59 @@ public final class LedgerService {
         if (payable != 1 || receivable != 1) {
             throw new AccountingException(AccountingException.ErrorCode.RECIPROCAL_MISMATCH, "Missing settlement legs");
         }
-        PostingResult result = postInternal(conn, settlementRequest, digest, null);
-
-        String updateSql = """
-            UPDATE ledger.reciprocal_pair
-            SET state = 'SETTLED', version = version + 1, updated_at = now(), actor = ?, correlation = ?
-            WHERE run = ? AND id = ?
-            """;
-        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-            ps.setObject(1, settlementRequest.actor());
-            ps.setObject(2, settlementRequest.correlation());
-            ps.setObject(3, run);
-            ps.setObject(4, pairId);
-            ps.executeUpdate();
-        } catch (SQLException ex) {
-            throw AccountingException.fromSql(ex, "settleReciprocalPair.update");
+        BigInteger requiredAmount = BigInteger.valueOf(pair.amount());
+        if (net1100SourceCredit.compareTo(requiredAmount) < 0 || net1100DestDebit.compareTo(requiredAmount) < 0) {
+            throw new AccountingException(
+                AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                "Reciprocal pair settlement requires net 1100 settlement legs in both books"
+            );
         }
-        return result;
+
+        Savepoint beforeSettle;
+        try {
+            beforeSettle = conn.setSavepoint();
+        } catch (SQLException ex) {
+            throw AccountingException.fromSql(ex, "settleReciprocalPair.savepoint");
+        }
+        try {
+            PostingResult result = postInternal(conn, settlementRequest, digest, lockedPositions, pairId);
+
+            String updateSql = """
+                UPDATE ledger.reciprocal_pair
+                SET state = 'SETTLED', version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                WHERE run = ? AND id = ? AND state = 'OPEN'
+                """;
+            try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+                ps.setObject(1, settlementRequest.actor());
+                ps.setObject(2, settlementRequest.correlation());
+                ps.setObject(3, run);
+                ps.setObject(4, pairId);
+                if (ps.executeUpdate() != 1) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair " + pairId + " is no longer OPEN for settlement"
+                    );
+                }
+            } catch (SQLException ex) {
+                throw AccountingException.fromSql(ex, "settleReciprocalPair.update");
+            }
+            conn.releaseSavepoint(beforeSettle);
+            return result;
+        } catch (RuntimeException | SQLException | Error failure) {
+            try {
+                conn.rollback(beforeSettle);
+                conn.releaseSavepoint(beforeSettle);
+            } catch (SQLException rollbackEx) {
+                failure.addSuppressed(rollbackEx);
+            }
+            if (failure instanceof RuntimeException re) {
+                throw re;
+            }
+            if (failure instanceof Error err) {
+                throw err;
+            }
+            throw AccountingException.fromSql((SQLException) failure, "settleReciprocalPair.releaseSavepoint");
+        }
     }
 
     /**
@@ -841,6 +939,229 @@ public final class LedgerService {
                 AccountingException.ErrorCode.MISSING_SUBSIDIARY_DETAIL,
                 "GL " + line.glCode() + " requires subsidiary detail " + rule.requiredDetailKind()
             );
+        }
+        int pairCount = 0;
+        for (LineDetailRef ref : line.details()) {
+            if (ref.targetKind() == LineDetailRef.TargetKind.PAIR) {
+                pairCount++;
+            }
+        }
+        if (pairCount > 0 && !isReciprocalGl(line.glCode())) {
+            throw new AccountingException(
+                AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                "Reciprocal pair detail is only permitted on GL 1120 or 2120 (found GL " + line.glCode() + ")"
+            );
+        }
+        if (pairCount > 1) {
+            throw new AccountingException(
+                AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                "Reciprocal pair detail may appear at most once per line on GL " + line.glCode()
+            );
+        }
+    }
+
+    private static boolean isReciprocalGl(String glCode) {
+        return "1120".equals(glCode) || "2120".equals(glCode);
+    }
+
+    private static UUID requireSinglePairDetail(PostingLine line) {
+        UUID found = null;
+        for (LineDetailRef ref : line.details()) {
+            if (ref.targetKind() == LineDetailRef.TargetKind.PAIR) {
+                if (found != null) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair detail may appear at most once per line on GL " + line.glCode()
+                    );
+                }
+                found = ref.targetId();
+            }
+        }
+        if (found == null) {
+            throw new AccountingException(
+                AccountingException.ErrorCode.MISSING_SUBSIDIARY_DETAIL,
+                "GL " + line.glCode() + " requires subsidiary detail RECIPROCAL_PAIR"
+            );
+        }
+        return found;
+    }
+
+    private static ReciprocalPairRecord lockReciprocalPair(Connection conn, UUID run, UUID pairId) {
+        String lockSql = """
+            SELECT id, run, instruction, source_book, destination_book, amount, state, original, version
+            FROM ledger.reciprocal_pair
+            WHERE run = ? AND id = ?
+            FOR UPDATE
+            """;
+        try (PreparedStatement ps = conn.prepareStatement(lockSql)) {
+            ps.setObject(1, run);
+            ps.setObject(2, pairId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Unknown reciprocal pair " + pairId
+                    );
+                }
+                return mapReciprocalPair(rs);
+            }
+        } catch (SQLException ex) {
+            throw AccountingException.fromSql(ex, "lockReciprocalPair");
+        }
+    }
+
+    private static void validateAndLockReciprocalPairs(
+        Connection conn,
+        PostingRequest request,
+        UUID authorizedSettlementPairId
+    ) {
+        TreeMap<UUID, List<PostingLine>> linesByPair = new TreeMap<>();
+        for (PostingLine line : request.lines()) {
+            if (!isReciprocalGl(line.glCode())) {
+                continue;
+            }
+            UUID pairId = requireSinglePairDetail(line);
+            linesByPair.computeIfAbsent(pairId, k -> new ArrayList<>()).add(line);
+        }
+        if (linesByPair.isEmpty()) {
+            return;
+        }
+        if (request.kind() != JournalKind.ORDINARY && request.kind() != JournalKind.REVERSAL) {
+            throw new AccountingException(
+                AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                "Reciprocal pair postings require ORDINARY or REVERSAL journal kind"
+            );
+        }
+
+        String usageSql = """
+            SELECT
+                COUNT(DISTINCT d.journal) AS total_journals,
+                COUNT(DISTINCT d.journal) FILTER (
+                    WHERE g.code = '2120' AND l.book = ? AND l.side = 'C'
+                ) AS open_2120,
+                COUNT(DISTINCT d.journal) FILTER (
+                    WHERE g.code = '1120' AND l.book = ? AND l.side = 'D'
+                ) AS open_1120,
+                COUNT(DISTINCT d.journal) FILTER (
+                    WHERE g.code = '2120' AND l.book = ? AND l.side = 'D'
+                ) AS clear_2120,
+                COUNT(DISTINCT d.journal) FILTER (
+                    WHERE g.code = '1120' AND l.book = ? AND l.side = 'C'
+                ) AS clear_1120
+            FROM ledger.line_detail d
+            JOIN ledger.line l ON l.run = d.run AND l.journal = d.journal AND l.seq = d.seq
+            JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+            WHERE d.run = ? AND d.pair = ?
+            """;
+
+        for (Map.Entry<UUID, List<PostingLine>> entry : linesByPair.entrySet()) {
+            UUID pairId = entry.getKey();
+            ReciprocalPairRecord pair = lockReciprocalPair(conn, request.run(), pairId);
+            if (pair.state() != ReciprocalPairState.OPEN) {
+                throw new AccountingException(
+                    AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                    "Reciprocal pair " + pairId + " is not OPEN (state=" + pair.state() + ")"
+                );
+            }
+
+            int open2120 = 0, open1120 = 0, clear2120 = 0, clear1120 = 0;
+            for (PostingLine line : entry.getValue()) {
+                if (line.amount() != pair.amount()) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair " + pairId + " line amount " + line.amount() + " does not match pair amount " + pair.amount()
+                    );
+                }
+                if ("2120".equals(line.glCode())) {
+                    if (line.book() != pair.sourceBook()) {
+                        throw new AccountingException(
+                            AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                            "GL 2120 for reciprocal pair " + pairId + " must post to source book " + pair.sourceBook()
+                        );
+                    }
+                    if (line.side() == Side.C) open2120++;
+                    else clear2120++;
+                } else {
+                    if (line.book() != pair.destinationBook()) {
+                        throw new AccountingException(
+                            AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                            "GL 1120 for reciprocal pair " + pairId + " must post to destination book " + pair.destinationBook()
+                        );
+                    }
+                    if (line.side() == Side.D) open1120++;
+                    else clear1120++;
+                }
+            }
+
+            if (open2120 > 1 || open1120 > 1 || clear2120 > 1 || clear1120 > 1
+                || ((open2120 + open1120) > 0 && (clear2120 + clear1120) > 0)) {
+                throw new AccountingException(
+                    AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                    "Reciprocal pair " + pairId + " has duplicate or conflicting 2120/1120 legs"
+                );
+            }
+
+            boolean isOpening = (open2120 + open1120) > 0;
+            boolean isClearing = (clear2120 + clear1120) > 0;
+
+            int existingTotal;
+            int existingOpen2120;
+            int existingOpen1120;
+            int existingClear2120;
+            int existingClear1120;
+            try (PreparedStatement ps = conn.prepareStatement(usageSql)) {
+                ps.setString(1, pair.sourceBook().name());
+                ps.setString(2, pair.destinationBook().name());
+                ps.setString(3, pair.sourceBook().name());
+                ps.setString(4, pair.destinationBook().name());
+                ps.setObject(5, request.run());
+                ps.setObject(6, pairId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    existingTotal = rs.getInt("total_journals");
+                    existingOpen2120 = rs.getInt("open_2120");
+                    existingOpen1120 = rs.getInt("open_1120");
+                    existingClear2120 = rs.getInt("clear_2120");
+                    existingClear1120 = rs.getInt("clear_1120");
+                }
+            } catch (SQLException ex) {
+                throw AccountingException.fromSql(ex, "validateAndLockReciprocalPairs.usage");
+            }
+
+            if (isOpening) {
+                if (request.kind() != JournalKind.ORDINARY || pairId.equals(authorizedSettlementPairId)) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Opening legs for reciprocal pair " + pairId + " require an ordinary J03 posting"
+                    );
+                }
+                if (existingTotal != 0) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair " + pairId + " has already been opened and cannot be reused"
+                    );
+                }
+            } else if (isClearing) {
+                if (request.kind() == JournalKind.ORDINARY && !pairId.equals(authorizedSettlementPairId)) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Ordinary clearing of reciprocal pair " + pairId + " requires settleReciprocalPair with 1100 settlement"
+                    );
+                }
+                if (clear2120 != 1 || clear1120 != 1) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Clearing reciprocal pair " + pairId + " requires matched 2120 D and 1120 C legs"
+                    );
+                }
+                if (existingTotal != 1 || existingOpen2120 != 1 || existingOpen1120 != 1
+                    || existingClear2120 != 0 || existingClear1120 != 0) {
+                    throw new AccountingException(
+                        AccountingException.ErrorCode.RECIPROCAL_MISMATCH,
+                        "Reciprocal pair " + pairId + " requires a single open posting before clearing"
+                    );
+                }
+            }
         }
     }
 

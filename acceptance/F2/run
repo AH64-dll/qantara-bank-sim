@@ -17,7 +17,7 @@ trap cleanup_f2 EXIT
 echo "Phase 1: F2 accounting acceptance suite against fresh migrated PostgreSQL ($BANK_WORKSPACE)"
 BANK_RECOVERY_PHASE=prepare BANK_RECOVERY_STATE="$recovery_state" \
     ./gradlew test --tests 'bank.accounting.*' --rerun-tasks
-python3 acceptance/junit_evidence.py before bank.accounting.EffectIntegrityTest bank.accounting.CloseIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest
+python3 acceptance/junit_evidence.py before bank.accounting.PairIntegrityTest bank.accounting.EffectIntegrityTest bank.accounting.CloseIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest
 
 echo "Phase 2: Restarting local database stack and verifying post-restart idempotent effect replay"
 bank_stack restart
