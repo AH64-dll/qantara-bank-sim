@@ -1,0 +1,93 @@
+/* Platform-aligned CSS custom properties derived from design/tokens.json */
+:root {
+  --surface-canvas: #F6F4EE;
+  --surface-elevated: #FFFFFF;
+  --surface-subtle: #ECE8DF;
+  --surface-hover: #E3DED2;
+  --surface-dark: #0F2529;
+  --surface-print: #FFFFFF;
+
+  --ink-primary: #102125;
+  --ink-secondary: #334A50;
+  --ink-muted: #4F656B;
+  --ink-inverse: #F8F7F3;
+
+  --border-subtle: #D8D2C5;
+  --border-default: #BDB5A5;
+  --border-strong: #7E786B;
+  --border-focus: #0A6673;
+
+  --brand-primary: #0D4A52;
+  --brand-primary-hover: #09373D;
+  --brand-primary-soft: #E3F1F3;
+  --brand-primary-border: #8BBAC1;
+  --brand-accent: #9A5B13;
+  --brand-accent-soft: #FDF3E3;
+
+  --sim-bg: #FEF3C7;
+  --sim-border: #B45309;
+  --sim-ink: #5C2D06;
+  --sim-badge-bg: #78350F;
+  --sim-badge-ink: #FFFBEB;
+
+  --status-pending-bg: #FEF9C3;
+  --status-pending-border: #A16207;
+  --status-pending-ink: #713F12;
+
+  --status-posted-bg: #DCFCE7;
+  --status-posted-border: #15803D;
+  --status-posted-ink: #14532D;
+
+  --status-settlement-bg: #DBEAFE;
+  --status-settlement-border: #1D4ED8;
+  --status-settlement-ink: #1E3A8A;
+
+  --status-settled-bg: #D1FAE5;
+  --status-settled-border: #047857;
+  --status-settled-ink: #064E3B;
+
+  --status-rejected-bg: #FEE2E2;
+  --status-rejected-border: #B91C1C;
+  --status-rejected-ink: #7F1D1D;
+
+  --status-reversed-bg: #F3E8FF;
+  --status-reversed-border: #7E22CE;
+  --status-reversed-ink: #581C87;
+
+  --status-unknown-bg: #FFEDD5;
+  --status-unknown-border: #C2410C;
+  --status-unknown-ink: #7C2D12;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+
+  --shadow-sm: 0 1px 2px rgba(16, 33, 37, 0.06);
+  --shadow-md: 0 4px 12px rgba(16, 33, 37, 0.08);
+  --shadow-focus: 0 0 0 3px rgba(10, 102, 115, 0.35);
+
+  --font-sans-en: 'IBM Plex Sans Arabic', 'Noto Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+  --font-sans-ar: 'IBM Plex Sans Arabic', 'Cairo', 'Noto Sans Arabic', 'Noto Naskh Arabic', system-ui, sans-serif;
+  --font-mono: 'Source Code Pro', 'Noto Sans Mono', 'Hack', ui-monospace, SFMono-Regular, monospace;
+
+  --font-sans: var(--font-sans-en);
+  --text-scale: 1;
+}
+
+html[lang="ar-EG"],
+html[dir="rtl"] {
+  --font-sans: var(--font-sans-ar);
+}
+
+html[data-text-scale="large"] {
+  font-size: 125%;
+}

@@ -1,0 +1,26 @@
+{
+  "catalogVersion": "0.9.0",
+  "schemaVersion": "1",
+  "policy": "ORG-1",
+  "chart": "EGP-1",
+  "humanReviewRequired": true,
+  "reviewNotice": "Prior baseline catalog snapshot retained for F5 catalog rollback verification.",
+  "locales": {
+    "en": {
+      "environment.simulated": "Simulation · No real funds",
+      "account.available": "Available balance",
+      "payment.pending": "Awaiting approval",
+      "payment.review": "Review transfer",
+      "payment.unknown": "Checking transfer status",
+      "payment.selfApproval": "Another authorized person must approve this payment."
+    },
+    "ar": {
+      "environment.simulated": "محاكاة · لا تُستخدم أموال حقيقية",
+      "account.available": "الرصيد المتاح",
+      "payment.pending": "بانتظار الموافقة",
+      "payment.review": "مراجعة التحويل",
+      "payment.unknown": "جارٍ التحقق من حالة التحويل",
+      "payment.selfApproval": "يجب أن يعتمد هذه الدفعة شخص آخر مخوّل بذلك."
+    }
+  }
+}

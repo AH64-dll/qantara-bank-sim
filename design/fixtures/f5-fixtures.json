@@ -1,0 +1,182 @@
+{
+  "fixtureVersion": "f5-fixtures.v1",
+  "scenario": "two-branch-payroll-v1",
+  "policy": "ORG-1",
+  "chart": "EGP-1",
+  "businessDate": "2026-03-01",
+  "asOfUtc": "2026-03-01T08:00:00Z",
+  "environmentName": "SIM-CAIRO-01",
+  "moneyNormalizationSamples": {
+    "valid": [
+      { "input": "1,234.50", "expectedPiastres": "123450", "script": "western" },
+      { "input": "١٬٢٣٤٫٥٠", "expectedPiastres": "123450", "script": "arabic-indic" },
+      { "input": "3,000.00", "expectedPiastres": "300000", "script": "western" },
+      { "input": "٣٬٠٠٠٫٠٠", "expectedPiastres": "300000", "script": "arabic-indic" },
+      { "input": "500", "expectedPiastres": "50000", "script": "western" },
+      { "input": "٥٠٠", "expectedPiastres": "50000", "script": "arabic-indic" },
+      { "input": "0.05", "expectedPiastres": "5", "script": "western" },
+      { "input": "٠٫٠٥", "expectedPiastres": "5", "script": "arabic-indic" },
+      { "input": "10,000.00", "expectedPiastres": "1000000", "script": "western" }
+    ],
+    "invalidAmbiguous": [
+      { "input": "", "reason": "empty" },
+      { "input": "0", "reason": "nonPositive" },
+      { "input": "0.00", "reason": "nonPositive" },
+      { "input": "-50.00", "reason": "nonPositive" },
+      { "input": "1,234,50", "reason": "ambiguousSeparator" },
+      { "input": "1.234.50", "reason": "ambiguousSeparator" },
+      { "input": "1,23", "reason": "ambiguousSeparator" },
+      { "input": "12.345", "reason": "tooManyDecimals" },
+      { "input": "١٫٢٣٤٬٥٠", "reason": "ambiguousSeparator" },
+      { "input": "12,34.50", "reason": "ambiguousSeparator" },
+      { "input": "1,234٫50", "reason": "mixedScript" },
+      { "input": "١٬234.50", "reason": "mixedScript" },
+      { "input": "1e5", "reason": "invalidCharacters" },
+      { "input": "92233720368547758.08", "reason": "overflow" }
+    ]
+  },
+  "stressCases": {
+    "longArabicCompanyName": "شركة النيل الشرقي للمقاولات الهندسية والتوريدات الصناعية والتكامل اللوجستي المحدودة — فرع القاهرة الجديدة الإداري",
+    "longEnglishCompanyName": "Eastern Nile Engineering Contracting, Industrial Supply & Logistics Integration Co. (S.A.E.) — New Cairo Branch",
+    "mixedScriptReference": "PAY-2026-0301 · شركة النيل / INV-42-AR",
+    "negativeEquityPiastres": "-200000",
+    "shortageVariancePiastres": "-5000"
+  },
+  "payrollContractFixture": {
+    "clientInstructionId": "corp-payroll-007",
+    "idempotencyKey": "idem-f5-payroll-007",
+    "instructionId": "pay-42",
+    "postingId": "post-19",
+    "debitAccountId": "company-a",
+    "debitAccountMasked": "CO-••••-401",
+    "creditAccountId": "employee-b",
+    "creditAccountMasked": "EMP-••••-812",
+    "itemId": "salary-01",
+    "amount": { "currency": "EGP", "piastres": "300000" },
+    "fees": { "currency": "EGP", "piastres": "0" },
+    "revision": 1,
+    "preparerActorId": "prep-nile-01",
+    "signatoryActorId": "sig-nile-02"
+  },
+  "milestone2BalancesPiastres": {
+    "openingCapital": "500000",
+    "branchBOpeningCash": "500000",
+    "branchADeposit": "1000000",
+    "payrollAmount": "300000",
+    "branchBWithdrawal": "50000",
+    "companyClosing": "700000",
+    "employeeClosing": "250000",
+    "branchAClosingCash": "1000000",
+    "branchBClosingCash": "450000",
+    "totalClosingCash": "1450000",
+    "totalDeposits": "950000",
+    "shortageCountBranchB": "445000",
+    "shortageDelta": "-5000"
+  },
+  "reconciliationRows": [
+    {
+      "id": "post-01",
+      "reference": "OPEN-CAP-0001 · Branch B",
+      "accountEn": "Branch B Vault · Opening Capital",
+      "accountAr": "خزينة فرع ب · رأس المال الافتتاحي",
+      "division": "CONV",
+      "status": "SETTLED",
+      "businessDate": "2026-03-01",
+      "piastres": "500000"
+    },
+    {
+      "id": "post-02",
+      "reference": "DEP-A-0010 · CO-••••-401",
+      "accountEn": "Eastern Nile Co. · Branch A Cash Deposit",
+      "accountAr": "شركة النيل الشرقي للمقاولات الهندسية والتوريدات الصناعية المحدودة · إيداع فرع أ",
+      "division": "CONV",
+      "status": "POSTED",
+      "businessDate": "2026-03-01",
+      "piastres": "1000000"
+    },
+    {
+      "id": "post-19",
+      "reference": "PAY-2026-0301 · شركة النيل / pay-42",
+      "accountEn": "Payroll Transfer · CO-••••-401 -> EMP-••••-812",
+      "accountAr": "تحويل رواتب · CO-••••-401 -> EMP-••••-812",
+      "division": "CONV",
+      "status": "SETTLED",
+      "businessDate": "2026-03-01",
+      "piastres": "300000"
+    },
+    {
+      "id": "post-24",
+      "reference": "WDR-B-0050 · EMP-••••-812",
+      "accountEn": "Branch B Till Withdrawal · Employee B",
+      "accountAr": "سحب نقدي فرع ب · الموظف ب",
+      "division": "CONV",
+      "status": "POSTED",
+      "businessDate": "2026-03-01",
+      "piastres": "50000"
+    },
+    {
+      "id": "post-25",
+      "reference": "ISL-MRB-0088 · Murabaha Hold",
+      "accountEn": "Islamic Division · Murabaha Acquisition Reserve",
+      "accountAr": "القطاع الإسلامي · حجز شراء مرابحة تجريبي",
+      "division": "ISL",
+      "status": "PENDING_SETTLEMENT",
+      "businessDate": "2026-03-01",
+      "piastres": "123450"
+    },
+    {
+      "id": "post-26",
+      "reference": "VAR-B02-0001 · Till Shortage",
+      "accountEn": "Branch B Cash Variance Referral (B02)",
+      "accountAr": "إحالة عجز نقدي فرع ب للتحقيق (B02)",
+      "division": "CONV",
+      "status": "PENDING_APPROVAL",
+      "businessDate": "2026-03-01",
+      "piastres": "-5000"
+    },
+    {
+      "id": "post-27",
+      "reference": "STRESS-EQ-0009 · Insolvency Case",
+      "accountEn": "Independent Insolvency Equity Stress Fixture",
+      "accountAr": "نموذج إجهاد حقوق الملكية السالبة المستقل",
+      "division": "CONV",
+      "status": "REVERSED",
+      "businessDate": "2026-03-01",
+      "piastres": "-200000"
+    }
+  ],
+  "tabletChartSeries": [
+    { "hourCairo": "09:00", "branchACashPiastres": "0", "branchBCashPiastres": "500000", "settledVolumePiastres": "500000" },
+    { "hourCairo": "10:30", "branchACashPiastres": "1000000", "branchBCashPiastres": "500000", "settledVolumePiastres": "1500000" },
+    { "hourCairo": "12:00", "branchACashPiastres": "1000000", "branchBCashPiastres": "500000", "settledVolumePiastres": "1800000" },
+    { "hourCairo": "13:30", "branchACashPiastres": "1000000", "branchBCashPiastres": "450000", "settledVolumePiastres": "1850000" },
+    { "hourCairo": "15:00", "branchACashPiastres": "1000000", "branchBCashPiastres": "450000", "settledVolumePiastres": "1973450" }
+  ],
+  "statementFixture": {
+    "upperBound": "entry-2026-03-01-0027",
+    "nextCursor": "",
+    "entries": [
+      {
+        "entryId": "ent-001",
+        "postingId": "post-02",
+        "amount": { "currency": "EGP", "piastres": "1000000" },
+        "side": "C",
+        "businessDate": "2026-03-01"
+      },
+      {
+        "entryId": "ent-002",
+        "postingId": "post-19",
+        "amount": { "currency": "EGP", "piastres": "300000" },
+        "side": "D",
+        "businessDate": "2026-03-01"
+      },
+      {
+        "entryId": "ent-003",
+        "postingId": "post-25",
+        "amount": { "currency": "EGP", "piastres": "123450" },
+        "side": "D",
+        "businessDate": "2026-03-01"
+      }
+    ]
+  }
+}

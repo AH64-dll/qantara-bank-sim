@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(pwd)"
+SHARED_DIR="$ROOT_DIR/clients/shared"
+
+for tool in node npm python3 sha256sum; do
+    command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite: $tool" >&2; exit 2; }
+done
+
+[[ -f "$SHARED_DIR/package.json" && -f "$SHARED_DIR/package-lock.json" ]] || {
+    echo "UNAVAILABLE: Missing isolated package or lockfile under clients/shared" >&2
+    exit 2
+}
+
+node --version
+npm --version
+python3 --version
+
+# Record design asset and lockfile digests
+sha256sum \
+    design/tokens.json \
+    design/i18n/catalog.v1.json \
+    design/i18n/catalog.v0.json \
+    design/fixtures/f5-fixtures.json \
+    design/DEVICE_MATRIX.md \
+    clients/shared/package.json \
+    clients/shared/package-lock.json > "$EVIDENCE/design-digests.sha256"
+
+# 1. Independent Python verification of tokens, bilingual catalog, controls, and arithmetic
+python3 acceptance/F5/check_design.py
+
+# 2. Isolated locked dependency install, strict typecheck, unit tests, and production build
+pushd "$SHARED_DIR" >/dev/null
+npm ci --ignore-scripts --no-audit --no-fund
+npm run typecheck
+npm run test:unit 2>&1 | tee "$ROOT_DIR/$EVIDENCE/unit-tests.log"
+node "$ROOT_DIR/acceptance/F5/amounts.mjs"
+npm run build
+
+# 3. Verify headless Playwright browser availability (distinguish unprovisioned env from pass)
+if ! node -e 'import("playwright").then(async ({chromium}) => { const p = chromium.executablePath(); const fs = await import("node:fs"); if (!p || !fs.existsSync(p)) { console.error("UNAVAILABLE: Playwright Chromium binary not installed at " + p + ". Run: (cd clients/shared && npx playwright install chromium)"); process.exit(2); } })'; then
+    popd >/dev/null
+    exit 2
+fi
+
+# 4. Run full headless Playwright verification, visual capture, print PDF/PNG, and a11y snapshot
+EVIDENCE="$ROOT_DIR/$EVIDENCE" npm run test:e2e
+popd >/dev/null
+
+# Record evidence artifact checksums
+(
+    cd "$EVIDENCE"
+    find photos print -type f 2>/dev/null | sort | xargs -r sha256sum > artifacts.sha256
+)
+
+echo "F5 acceptance suite passed. Evidence archived under $EVIDENCE"
