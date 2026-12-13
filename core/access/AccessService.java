@@ -269,6 +269,22 @@ public final class AccessService {
             UUID revokerActorId,
             Instant revokedAt,
             UUID correlationId) throws SQLException {
+        try (var check = conn.prepareStatement("""
+                SELECT 1 FROM organization.role_grant t
+                JOIN organization.person p ON p.run=t.run AND p.id=t.reviewer
+                JOIN organization.actor a ON a.run=p.run AND a.person=p.id
+                WHERE t.run=? AND t.id=? AND a.id=? AND a.status='ACTIVE' AND p.status='ACTIVE'
+                FOR SHARE OF a,p
+                """)) {
+            check.setObject(1, runId);
+            check.setObject(2, grantId);
+            check.setObject(3, revokerActorId);
+            try (var rs = check.executeQuery()) {
+                if (!rs.next()) denyAndThrow(conn, runId, revokerActorId, null, "REVOKE",
+                    "ROLE_GRANT", grantId, "GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId, "actor", "Independent reviewer required");
+            }
+        }
         String sql = """
                 UPDATE organization.role_grant
                 SET revoked = ?, version = version + 1, updated_at = now()
@@ -351,6 +367,22 @@ public final class AccessService {
             UUID revokerActorId,
             Instant revokedAt,
             UUID correlationId) throws SQLException {
+        try (var check = conn.prepareStatement("""
+                SELECT 1 FROM organization.mandate t
+                JOIN organization.person p ON p.run=t.run AND p.id=t.verified_by
+                JOIN organization.actor a ON a.run=p.run AND a.person=p.id
+                WHERE t.run=? AND t.id=? AND a.id=? AND a.status='ACTIVE' AND p.status='ACTIVE'
+                FOR SHARE OF a,p
+                """)) {
+            check.setObject(1, runId);
+            check.setObject(2, mandateId);
+            check.setObject(3, revokerActorId);
+            try (var rs = check.executeQuery()) {
+                if (!rs.next()) denyAndThrow(conn, runId, revokerActorId, null, "REVOKE",
+                    "MANDATE", mandateId, "GOVERNANCE", AccessPolicy.POLICY_ORG_1,
+                    AccessDenialCode.NO_ACTIVE_GRANT, revokedAt, correlationId, "actor", "Independent reviewer required");
+            }
+        }
         String sql = """
                 UPDATE organization.mandate
                 SET revoked = ?, version = version + 1, updated_at = now()
@@ -383,6 +415,7 @@ public final class AccessService {
      * delegation ancestor chains, explicit denials, time windows, ceilings and conflicts.
      */
     public AccessDecision authorize(Connection conn, AccessRequest req) throws SQLException {
+        lockAuthority(conn, req.runId(), req.actorId());
         Optional<ScopedPrincipal> optPrincipal = org.resolveActorById(conn, req.runId(), req.actorId(), null);
         if (optPrincipal.isEmpty()) {
             UUID auditId = audit.recordDenial(conn, req.runId(), null, null, req.actorId().toString(),
@@ -568,6 +601,17 @@ public final class AccessService {
                     principal.actorId(), req.policy(), auditId, detail);
         }
 
+        if (req.amountPiastres() != null) {
+            Long cap = grantDailyCap(conn, req.runId(), chosenGrant.id());
+            if (cap != null && !fitsGrantBudget(conn, req, principal.personId(), cap)) {
+                UUID auditId = audit.recordDenial(conn, req.runId(), principal.actorId(), principal.personId(), null,
+                        req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
+                        AccessDenialCode.DAILY_CAP_EXCEEDED, req.asOf(), req.correlationId(), Map.of());
+                return new AccessDecision(false, AccessDenialCode.DAILY_CAP_EXCEEDED, null, principal.personId(),
+                        principal.actorId(), req.policy(), auditId, "Grant daily cap exceeded");
+            }
+        }
+
         UUID auditId = audit.recordInTransaction(conn, req.runId(), principal.actorId(), principal.personId(), null,
                 req.action(), req.resourceType(), req.resourceId(), req.purpose(), req.policy(),
                 "ALLOW", "AUTHORIZED", req.asOf(), req.correlationId(),
@@ -599,6 +643,8 @@ public final class AccessService {
      * 8. Atomic concurrent daily cap reservation in controls.limit_bucket when quorum is reached.
      */
     public ApprovalOutcome recordApproval(Connection conn, ApprovalCommand cmd) throws SQLException {
+        if (conn.getAutoCommit()) throw new SQLException("Approval requires an explicit transaction");
+        lockAuthority(conn, cmd.runId(), cmd.actorId());
         Optional<ScopedPrincipal> optPrincipal = org.resolveActorById(conn, cmd.runId(), cmd.actorId(), null);
         if (optPrincipal.isEmpty()) {
             denyAndThrow(conn, cmd.runId(), null, null, cmd.action(),
@@ -667,7 +713,7 @@ public final class AccessService {
         for (MandateRecord m : allMandates) {
             boolean inTime = !cmd.decidedAt().isBefore(m.effective())
                     && (m.until() == null || cmd.decidedAt().isBefore(m.until()));
-            boolean notRevoked = m.revoked() == null || cmd.decidedAt().isBefore(m.revoked());
+            boolean notRevoked = m.revoked() == null;
             boolean active = inTime && notRevoked;
             boolean bookMatches = m.book() == cmd.book();
             boolean amountMatches = cmd.amountPiastres() >= m.minAmountPiastres()
@@ -733,13 +779,15 @@ public final class AccessService {
 
         requiredQuorum = Math.max(requiredQuorum, matchedPersonMandate.quorum());
 
+        AccessDecision grant = requireAuthorized(conn, signatureRequest(cmd, cmd.actorId()));
+        lockRound(conn, cmd, approverPersonId);
         // Record approval in organization.approval (DB unique constraint enforces no concurrent duplicate person).
         UUID approvalId = UUID.randomUUID();
         String insertApprovalSql = """
                 INSERT INTO organization.approval (
                     run, id, instruction, revision, revision_no, person, actor, maker_person,
                     mandate, role_grant, decision, policy, decided, correlation
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         try (PreparedStatement ps = conn.prepareStatement(insertApprovalSql)) {
             ps.setObject(1, cmd.runId());
@@ -751,10 +799,11 @@ public final class AccessService {
             ps.setObject(7, principal.actorId());
             ps.setObject(8, cmd.makerPersonId());
             ps.setObject(9, matchedPersonMandate.id());
-            ps.setString(10, cmd.decision().name());
-            ps.setString(11, cmd.policy());
-            ps.setTimestamp(12, Timestamp.from(cmd.decidedAt()));
-            ps.setObject(13, cmd.correlationId());
+            ps.setObject(10, grant.grantId());
+            ps.setString(11, cmd.decision().name());
+            ps.setString(12, cmd.policy());
+            ps.setTimestamp(13, Timestamp.from(cmd.decidedAt()));
+            ps.setObject(14, cmd.correlationId());
             ps.executeUpdate();
         } catch (SQLException ex) {
             if (SQLSTATE_UNIQUE_VIOLATION.equals(ex.getSQLState())) {
@@ -766,15 +815,35 @@ public final class AccessService {
             throw ex;
         }
 
-        int approvalsCount = countApprovalsForRevision(conn, cmd.runId(), cmd.revisionId());
+        List<AccessDecision> signatures = liveApprovals(conn, cmd, allMandates, grant);
+        int approvalsCount = signatures.size();
         boolean quorumMet = cmd.decision() == ApprovalDecision.APPROVE && approvalsCount >= requiredQuorum;
+        if (quorumMet || cmd.decision() == ApprovalDecision.REJECT) {
+            try (var finish = conn.prepareStatement(
+                    "UPDATE organization.approval_round SET terminal=true WHERE run=? AND revision=?")) {
+                finish.setObject(1, cmd.runId());
+                finish.setObject(2, cmd.revisionId());
+                finish.executeUpdate();
+            }
+        }
         boolean dailyCapConsumed = false;
 
         if (quorumMet && effectiveDailyCap != null) {
-            reserveDailyCap(conn, cmd, principal, approverPersonId, effectiveDailyCap);
+            reserveDailyCap(conn, cmd, principal, approverPersonId, effectiveDailyCap,
+                    "ACCOUNT:" + cmd.accountId() + ":" + cmd.book(), "MANDATE_DAILY_CAP:" + cmd.action());
             dailyCapConsumed = true;
         }
 
+        if (quorumMet) {
+            for (AccessDecision signature : signatures) {
+                Long cap = grantDailyCap(conn, cmd.runId(), signature.grantId());
+                if (cap != null) {
+                    reserveDailyCap(conn, cmd, principal, approverPersonId, cap,
+                            "GRANT:" + signature.personId() + ":" + cmd.book(), "GRANT_DAILY_CAP:" + cmd.action());
+                    dailyCapConsumed = true;
+                }
+            }
+        }
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("instructionId", cmd.instructionId().toString());
         details.put("revisionNo", cmd.revisionNo());
@@ -1027,15 +1096,50 @@ public final class AccessService {
         return Set.copyOf(distinctAuditors);
     }
 
-    private void reserveDailyCap(
-            Connection conn,
-            ApprovalCommand cmd,
-            ScopedPrincipal principal,
-            UUID approverPersonId,
-            long effectiveDailyCap) throws SQLException {
-        String scope = "ACCOUNT:" + cmd.accountId() + ":" + cmd.book().name();
-        String rule = "MANDATE_DAILY_CAP:" + cmd.action();
+    private static Long grantDailyCap(Connection conn, UUID run, UUID grant) throws SQLException {
+        try (var ps = conn.prepareStatement("""
+                WITH RECURSIVE chain(id,parent,cap) AS (
+                    SELECT id,delegated_from,daily_cap FROM organization.role_grant WHERE run=? AND id=?
+                    UNION
+                    SELECT g.id,g.delegated_from,g.daily_cap FROM organization.role_grant g
+                    JOIN chain c ON c.parent=g.id WHERE g.run=?
+                ) SELECT min(cap) FROM chain
+                """)) {
+            ps.setObject(1, run);
+            ps.setObject(2, grant);
+            ps.setObject(3, run);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getObject(1, Long.class);
+            }
+        }
+    }
 
+    private static Instant cairoDay(Instant instant) {
+        return instant.atZone(CAIRO_ZONE).toLocalDate().atStartOfDay(CAIRO_ZONE).toInstant();
+    }
+
+    // Authorization is read-only for retries. Committing commands reserve
+    // the budget under a row lock in the same transaction as their effect.
+    private static boolean fitsGrantBudget(Connection conn, AccessRequest req, UUID person, long cap)
+            throws SQLException {
+        if (req.amountPiastres() > cap) return false;
+        try (var ps = conn.prepareStatement("""
+                SELECT cap,consumed FROM controls.limit_bucket
+                WHERE run=? AND scope=? AND rule=? AND window_start=?
+                """)) {
+            ps.setObject(1, req.runId());
+            ps.setString(2, "GRANT:" + person + ":" + (req.book() == null ? "ALL" : req.book().name()));
+            ps.setString(3, "GRANT_DAILY_CAP:" + req.action());
+            ps.setTimestamp(4, Timestamp.from(cairoDay(req.asOf())));
+            try (var rs = ps.executeQuery()) {
+                return !rs.next() || req.amountPiastres() <= Math.min(cap, rs.getLong(1)) - rs.getLong(2);
+            }
+        }
+    }
+
+    private void reserveDailyCap(Connection conn, ApprovalCommand cmd, ScopedPrincipal principal,
+            UUID approverPersonId, long effectiveDailyCap, String scope, String rule) throws SQLException {
         String upsertSql = """
                 INSERT INTO controls.limit_bucket (run, id, scope, rule, window_start, cap, consumed)
                 VALUES (?, ?, ?, ?, ?, ?, 0)
@@ -1046,7 +1150,7 @@ public final class AccessService {
             ps.setObject(2, UUID.randomUUID());
             ps.setString(3, scope);
             ps.setString(4, rule);
-            ps.setTimestamp(5, Timestamp.from(cmd.dailyWindowStart()));
+            ps.setTimestamp(5, Timestamp.from(cairoDay(cmd.decidedAt())));
             ps.setLong(6, effectiveDailyCap);
             ps.executeUpdate();
         }
@@ -1064,7 +1168,7 @@ public final class AccessService {
             ps.setObject(1, cmd.runId());
             ps.setString(2, scope);
             ps.setString(3, rule);
-            ps.setTimestamp(4, Timestamp.from(cmd.dailyWindowStart()));
+            ps.setTimestamp(4, Timestamp.from(cairoDay(cmd.decidedAt())));
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new IllegalStateException("Limit bucket disappeared after upsert");
@@ -1076,13 +1180,7 @@ public final class AccessService {
         }
 
         long allowedCap = Math.min(bucketCap, effectiveDailyCap);
-        long updatedConsumed;
-        try {
-            updatedConsumed = Math.addExact(consumed, cmd.amountPiastres());
-        } catch (ArithmeticException overflow) {
-            updatedConsumed = Long.MAX_VALUE;
-        }
-        if (updatedConsumed > allowedCap) {
+        if (cmd.amountPiastres() > allowedCap - consumed) {
             denyAndThrow(conn, cmd.runId(), principal.actorId(), approverPersonId, cmd.action(),
                     "LIMIT_BUCKET", bucketId, cmd.purpose(), cmd.policy(),
                     AccessDenialCode.DAILY_CAP_EXCEEDED, cmd.decidedAt(), cmd.correlationId(),
@@ -1095,7 +1193,7 @@ public final class AccessService {
                 WHERE run = ? AND id = ?
                 """;
         try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-            ps.setLong(1, updatedConsumed);
+            ps.setLong(1, Math.addExact(consumed, cmd.amountPiastres()));
             ps.setLong(2, effectiveDailyCap);
             ps.setObject(3, cmd.runId());
             ps.setObject(4, bucketId);
@@ -1115,6 +1213,11 @@ public final class AccessService {
     }
 
     private void checkGrantConflicts(Connection conn, RoleGrantSpec spec) throws SQLException {
+        try (var lock = conn.prepareStatement("SELECT id FROM organization.person WHERE run=? AND id=? FOR NO KEY UPDATE")) {
+            lock.setObject(1, spec.runId());
+            lock.setObject(2, spec.personId());
+            lock.executeQuery().close();
+        }
         if (spec.effect() != GrantEffect.ALLOW) {
             return;
         }
@@ -1151,7 +1254,7 @@ public final class AccessService {
                            (g.effect = 'ALLOW'
                             AND g.effective <= ?
                             AND (g.until IS NULL OR ? < g.until)
-                            AND (g.revoked IS NULL OR ? < g.revoked)
+                            AND g.revoked IS NULL
                             AND p.status = 'ACTIVE'),
                            0
                     FROM organization.role_grant g
@@ -1163,7 +1266,7 @@ public final class AccessService {
                             AND parent.effect = 'ALLOW'
                             AND parent.effective <= ?
                             AND (parent.until IS NULL OR ? < parent.until)
-                            AND (parent.revoked IS NULL OR ? < parent.revoked)
+                            AND parent.revoked IS NULL
                             AND pp.status = 'ACTIVE'),
                            c.depth + 1
                     FROM chain c
@@ -1187,15 +1290,13 @@ public final class AccessService {
         try (PreparedStatement ps = conn.prepareStatement(grantSql)) {
             ps.setTimestamp(1, ts);
             ps.setTimestamp(2, ts);
-            ps.setTimestamp(3, ts);
-            ps.setObject(4, runId);
-            ps.setObject(5, personId);
+            ps.setObject(3, runId);
+            ps.setObject(4, personId);
+            ps.setTimestamp(5, ts);
             ps.setTimestamp(6, ts);
-            ps.setTimestamp(7, ts);
-            ps.setTimestamp(8, ts);
-            ps.setObject(9, runId);
-            ps.setObject(10, runId);
-            ps.setObject(11, personId);
+            ps.setObject(7, runId);
+            ps.setObject(8, runId);
+            ps.setObject(9, personId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     roles.add(rs.getString(1));
@@ -1241,9 +1342,9 @@ public final class AccessService {
                     SELECT g.id, g.id, g.delegated_from, 0,
                            (g.effective <= ?
                             AND (g.until IS NULL OR ? < g.until)
-                            AND (g.revoked IS NULL OR ? < g.revoked)
+                            AND g.revoked IS NULL
                             AND p.status = 'ACTIVE'),
-                           (g.revoked IS NOT NULL AND ? >= g.revoked),
+                           g.revoked IS NOT NULL,
                            true
                     FROM organization.role_grant g
                     JOIN organization.person p ON p.run = g.run AND p.id = g.person
@@ -1253,9 +1354,9 @@ public final class AccessService {
                            (parent.effect = 'ALLOW'
                             AND parent.effective <= ?
                             AND (parent.until IS NULL OR ? < parent.until)
-                            AND (parent.revoked IS NULL OR ? < parent.revoked)
+                            AND parent.revoked IS NULL
                             AND pp.status = 'ACTIVE'),
-                           (parent.revoked IS NOT NULL AND ? >= parent.revoked),
+                           parent.revoked IS NOT NULL,
                            false
                     FROM chain c
                     JOIN organization.role_grant parent
@@ -1288,19 +1389,15 @@ public final class AccessService {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, ts);
             ps.setTimestamp(2, ts);
-            ps.setTimestamp(3, ts);
-            ps.setTimestamp(4, ts);
-            ps.setObject(5, runId);
-            ps.setObject(6, personId);
-            ps.setString(7, action);
-            ps.setString(8, purpose);
-            ps.setString(9, policy);
-            ps.setTimestamp(10, ts);
-            ps.setTimestamp(11, ts);
-            ps.setTimestamp(12, ts);
-            ps.setTimestamp(13, ts);
-            ps.setObject(14, runId);
-            ps.setObject(15, runId);
+            ps.setObject(3, runId);
+            ps.setObject(4, personId);
+            ps.setString(5, action);
+            ps.setString(6, purpose);
+            ps.setString(7, policy);
+            ps.setTimestamp(8, ts);
+            ps.setTimestamp(9, ts);
+            ps.setObject(10, runId);
+            ps.setObject(11, runId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new EvaluatedGrant(
@@ -1324,9 +1421,9 @@ public final class AccessService {
                            (g.effect = 'ALLOW'
                             AND g.effective <= ?
                             AND (g.until IS NULL OR ? < g.until)
-                            AND (g.revoked IS NULL OR ? < g.revoked)
+                            AND g.revoked IS NULL
                             AND p.status = 'ACTIVE'),
-                           (g.revoked IS NOT NULL AND ? >= g.revoked)
+                           g.revoked IS NOT NULL
                     FROM organization.role_grant g
                     JOIN organization.person p ON p.run = g.run AND p.id = g.person
                     WHERE g.run = ? AND g.id = ?
@@ -1335,9 +1432,9 @@ public final class AccessService {
                            (parent.effect = 'ALLOW'
                             AND parent.effective <= ?
                             AND (parent.until IS NULL OR ? < parent.until)
-                            AND (parent.revoked IS NULL OR ? < parent.revoked)
+                            AND parent.revoked IS NULL
                             AND pp.status = 'ACTIVE'),
-                           (parent.revoked IS NOT NULL AND ? >= parent.revoked)
+                           parent.revoked IS NOT NULL
                     FROM chain c
                     JOIN organization.role_grant parent
                       ON parent.run = ? AND parent.id = c.delegated_from
@@ -1351,15 +1448,11 @@ public final class AccessService {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, ts);
             ps.setTimestamp(2, ts);
-            ps.setTimestamp(3, ts);
-            ps.setTimestamp(4, ts);
-            ps.setObject(5, runId);
-            ps.setObject(6, grantId);
-            ps.setTimestamp(7, ts);
-            ps.setTimestamp(8, ts);
-            ps.setTimestamp(9, ts);
-            ps.setTimestamp(10, ts);
-            ps.setObject(11, runId);
+            ps.setObject(3, runId);
+            ps.setObject(4, grantId);
+            ps.setTimestamp(5, ts);
+            ps.setTimestamp(6, ts);
+            ps.setObject(7, runId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return new ChainStatus(false, false);
@@ -1470,19 +1563,104 @@ public final class AccessService {
         }
     }
 
-    private int countApprovalsForRevision(Connection conn, UUID runId, UUID revisionId) throws SQLException {
-        String sql = """
-                SELECT COUNT(DISTINCT person)
-                FROM organization.approval
-                WHERE run = ? AND revision = ? AND decision = 'APPROVE'
-                """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setObject(1, runId);
-            ps.setObject(2, revisionId);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
+    private static void lockAuthority(Connection conn, UUID run, UUID actor) throws SQLException {
+        // Lock the identity before reading the grant set. Issuers lock the
+        // same grantee exclusively, so a new deny cannot slip into a decision.
+        try (var ps = conn.prepareStatement("""
+                SELECT a.id FROM organization.actor a
+                JOIN organization.person p ON p.run=a.run AND p.id=a.person
+                WHERE a.run=? AND a.id=? FOR SHARE OF a,p
+                """)) {
+            ps.setObject(1, run);
+            ps.setObject(2, actor);
+            ps.executeQuery().close();
+        }
+        try (var ps = conn.prepareStatement("""
+                WITH RECURSIVE grants(id,parent) AS (
+                    SELECT g.id,g.delegated_from FROM organization.role_grant g
+                    JOIN organization.actor a ON a.run=g.run AND a.person=g.person
+                    WHERE a.run=? AND a.id=?
+                    UNION
+                    SELECT g.id,g.delegated_from FROM organization.role_grant g
+                    JOIN grants c ON c.parent=g.id WHERE g.run=?
+                )
+                SELECT g.id FROM organization.role_grant g
+                JOIN organization.person p ON p.run=g.run AND p.id=g.person
+                JOIN grants c ON c.id=g.id WHERE g.run=? ORDER BY g.id FOR SHARE OF g,p
+                """)) {
+            ps.setObject(1, run);
+            ps.setObject(2, actor);
+            ps.setObject(3, run);
+            ps.setObject(4, run);
+            ps.executeQuery().close();
+        }
+    }
+
+    private static AccessRequest signatureRequest(ApprovalCommand cmd, UUID actor) {
+        return AccessRequest.of(cmd.runId(), actor, cmd.action(), cmd.purpose(), cmd.policy(),
+                "ACCOUNT", cmd.accountId(), null, cmd.book(), cmd.amountPiastres(),
+                cmd.decidedAt(), cmd.correlationId(), true);
+    }
+
+    private void lockRound(Connection conn, ApprovalCommand cmd, UUID person) throws SQLException {
+        try (var ps = conn.prepareStatement("""
+                INSERT INTO organization.approval_round AS r(run,revision,terms)
+                VALUES (?,?,jsonb_build_array(?,?,?,?,?,?,?,?,?,?))
+                ON CONFLICT(run,revision) DO UPDATE SET terms=r.terms
+                WHERE NOT r.terminal AND r.terms=excluded.terms
+                """)) {
+            ps.setObject(1, cmd.runId());
+            ps.setObject(2, cmd.revisionId());
+            ps.setObject(3, cmd.instructionId());
+            ps.setInt(4, cmd.revisionNo());
+            ps.setObject(5, cmd.makerPersonId());
+            ps.setObject(6, cmd.companyId());
+            ps.setObject(7, cmd.accountId());
+            ps.setString(8, cmd.book().name());
+            ps.setString(9, cmd.action());
+            ps.setString(10, cmd.purpose());
+            ps.setString(11, cmd.policy());
+            ps.setLong(12, cmd.amountPiastres());
+            if (ps.executeUpdate() != 1) {
+                denyAndThrow(conn, cmd.runId(), cmd.actorId(), person, cmd.action(), "INSTRUCTION_REVISION",
+                        cmd.revisionId(), cmd.purpose(), cmd.policy(), AccessDenialCode.STALE_REVISION,
+                        cmd.decidedAt(), cmd.correlationId(), "revision", "Revision closed or terms changed");
             }
         }
+    }
+
+    private List<AccessDecision> liveApprovals(Connection conn, ApprovalCommand cmd,
+            List<MandateRecord> mandates, AccessDecision grant) throws SQLException {
+        List<AccessDecision> live = new ArrayList<>();
+        try (var ps = conn.prepareStatement("""
+                SELECT person, actor, mandate, role_grant FROM organization.approval
+                WHERE run=? AND revision=? AND decision='APPROVE' AND decided<=? ORDER BY person
+                """)) {
+            ps.setObject(1, cmd.runId());
+            ps.setObject(2, cmd.revisionId());
+            ps.setTimestamp(3, Timestamp.from(cmd.decidedAt()));
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UUID actor = rs.getObject("actor", UUID.class);
+                    UUID person = rs.getObject("person", UUID.class);
+                    UUID mandate = rs.getObject("mandate", UUID.class);
+                    if (mandates.stream().noneMatch(m -> m.id().equals(mandate)
+                            && m.personId().equals(person) && m.book() == cmd.book() && m.revoked() == null
+                            && !cmd.decidedAt().isBefore(m.effective())
+                            && (m.until() == null || cmd.decidedAt().isBefore(m.until()))
+                            && cmd.amountPiastres() >= m.minAmountPiastres()
+                            && cmd.amountPiastres() <= m.ceilingPiastres())) continue;
+                    if (actor.equals(cmd.actorId())) {
+                        live.add(grant);
+                        continue;
+                    }
+                    AccessDecision current = authorize(conn, signatureRequest(cmd, actor));
+                    if (current.allowed() && person.equals(current.personId())
+                            && current.grantId().equals(rs.getObject("role_grant", UUID.class))) live.add(current);
+                }
+            }
+        }
+        return live;
     }
 
     private int countActiveCommitteeMembersByRole(

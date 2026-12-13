@@ -6,7 +6,7 @@ for tool in javac python3 curl sha256sum; do
 done
 javac -version 2>&1 | grep -q '^javac 21\.' || { echo 'Set JAVA_HOME to JDK 21' >&2; exit 2; }
 
-sha256sum db/organization/020_organization.sql db/controls/access/021_controls_access.sql \
+sha256sum db/organization/020_organization.sql db/organization/022_approval_round.sql db/controls/access/021_controls_access.sql \
     identity/clients.json acceptance/fixtures/authority.json
 echo "F3 controls: EG03 EG05 EG07 EG09 · policy ORG-1 · owner Identity · reviewer Audit"
 
