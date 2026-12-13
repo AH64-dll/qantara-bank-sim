@@ -35,7 +35,18 @@ fi
 stack() { "${compose[@]}" -f deploy/local/compose.yaml -p "$project" "$@"; }
 db() { stack exec -T db "$@"; }
 sql() { db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d bank "$@"; }
-migrate() { python3 deploy/local/migrate.py | sql; }
+migrate() { python3 deploy/local/migrate.py | db psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d "${1:-bank}"; }
+# Only an unchanged, freshly provisioned local project may receive a backup.
+baseline() {
+    db pg_dump -U bank_owner -d bank --no-owner --no-privileges </dev/null |
+        sed -E '/^\\(un)?restrict /d' | sha256sum | cut -d' ' -f1
+}
+fresh() {
+    local current
+    current=$(baseline) || return 1
+    [[ -f "$state/baseline" && "$current" = "$(cat "$state/baseline")" ]] ||
+        { echo 'Restore requires a fresh destination' >&2; return 2; }
+}
 issuer="http://127.0.0.1:$LOCAL_ID_PORT/realms/bank-sim"
 ready() {
     for ((attempt=0; attempt<90; attempt++)); do
@@ -48,21 +59,36 @@ ready() {
     return 1
 }
 case "$action" in
-    create|up) stack up -d; ready; migrate; echo "$name ready · PostgreSQL 127.0.0.1:$LOCAL_DB_PORT · $issuer" ;;
+    create|up)
+        stack up -d; ready; migrate
+        if [[ "$action" = create ]]; then baseline > "$state/baseline"; fi
+        echo "$name ready · PostgreSQL 127.0.0.1:$LOCAL_DB_PORT · $issuer" ;;
     restart) stack restart; ready; migrate ;;
     status) stack ps ;;
     sql) shift 2; sql "$@" ;;
     migrate) migrate ;;
     backup) db pg_dump -U bank_owner -d bank -Fc --no-owner --no-privileges ;;
     restore)
-        [[ "$(sql -c 'SELECT count(*) FROM integration.run' </dev/null)" = 0 ]] || { echo 'Restore requires a fresh destination' >&2; exit 2; }
-        db pg_restore --exit-on-error --single-transaction --clean --if-exists --no-owner --no-privileges -U bank_owner -d bank
-        migrate ;;
+        fresh
+        staging="restore_$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+        db createdb -U bank_owner -T template0 "$staging" </dev/null
+        trap 'db dropdb -U bank_owner --if-exists "$staging" </dev/null' EXIT
+        db pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U bank_owner -d "$staging"
+        migrate "$staging"
+        fresh
+        # Refuse any active database sessions. Both renames commit together.
+        db psql -X -v ON_ERROR_STOP=1 -U bank_owner -d postgres -c "
+            BEGIN;
+            ALTER DATABASE bank RENAME TO bank_before_restore;
+            ALTER DATABASE $staging RENAME TO bank;
+            COMMIT;" </dev/null
+        trap - EXIT
+        rm "$state/baseline" ;;
     down) stack down ;;
     destroy)
         [[ "${3:-}" = "$project" ]] || { echo "Confirm disposable workspace by repeating $project" >&2; exit 2; }
         stack down -v
-        rm "$state/private.env"
+        rm -f "$state/baseline" "$state/private.env"
         rmdir "$state" ;;
     *) echo "Usage: deploy/local/bank NAME create|up|status|sql|migrate|restart|backup|restore|down|destroy" >&2; exit 2 ;;
 esac

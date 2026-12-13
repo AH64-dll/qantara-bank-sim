@@ -12,13 +12,23 @@ cleanup() {
     done
 }
 trap cleanup EXIT
-if PAYMENT_ADAPTER=production "$bank" "$a" create; then exit 1; fi
+if PAYMENT_ADAPTER=production "$bank" "$a" create 2>"$EVIDENCE/payment.txt"; then exit 1; fi
+grep -Fx 'Only simulated adapters are supported' "$EVIDENCE/payment.txt"
 [[ ! -e ".local/$a" ]]
-if MESSAGE_URL=https://example.invalid "$bank" "$a" create; then exit 1; fi
+if MESSAGE_URL=https://example.invalid "$bank" "$a" create 2>"$EVIDENCE/message.txt"; then exit 1; fi
+grep -Fx 'Only simulated adapters are supported' "$EVIDENCE/message.txt"
 [[ ! -e ".local/$a" ]]
 "$bank" "$a" create & pa=$!
 "$bank" "$b" create & pb=$!
 wait "$pa"; wait "$pb"
+while IFS="=" read -r key value; do
+    case "$key" in
+        LOCAL_DB_PASSWORD) export BANK_DB_PASSWORD="$value" ;;
+        LOCAL_DB_PORT) export BANK_DB_URL="jdbc:postgresql://127.0.0.1:$value/bank" ;;
+    esac
+done <".local/$a/private.env"
+export BANK_DB_USER=bank_owner
+./gradlew test --tests "bank.integration.*" --rerun-tasks
 run=00000000-0000-4000-8000-000000000001
 other=00000000-0000-4000-8000-000000000002
 event=00000000-0000-4000-8000-000000000003
@@ -35,18 +45,28 @@ done
 if "$bank" "$a" sql -c "INSERT INTO integration.consumer_inbox VALUES ('$other','test','$event',now())" 2>"$EVIDENCE/foreign.txt"; then exit 1; fi
 grep -q 'violates foreign key constraint' "$EVIDENCE/foreign.txt"
 fingerprint() {
-    "$bank" "$1" sql -c 'SELECT * FROM integration.run ORDER BY id; SELECT * FROM integration.outbox ORDER BY run,id; TABLE public.bank_migrations ORDER BY version;' | sha256sum | cut -d' ' -f1
+    "$bank" "$1" sql -c 'SELECT * FROM integration.run ORDER BY id; SELECT * FROM integration.outbox ORDER BY run,id; TABLE integration.consumer_inbox ORDER BY run,consumer,event; TABLE public.bank_migrations ORDER BY version; TABLE integration.request_result ORDER BY run,principal,operation,request_key;' | sha256sum | cut -d' ' -f1
 }
 original=$(fingerprint "$a")
-[[ "$original" != "$(fingerprint "$b")" ]]
+second=$(fingerprint "$b")
+[[ "$original" != "$second" ]]
 "$bank" "$a" backup >"$EVIDENCE/a.dump"
 [[ "$(head -c 5 "$EVIDENCE/a.dump")" = PGDMP ]]
+if "$bank" "$b" restore <"$EVIDENCE/a.dump" 2>"$EVIDENCE/occupied.txt"; then exit 1; fi
+grep -Fx 'Restore requires a fresh destination' "$EVIDENCE/occupied.txt"
+unchanged=$(fingerprint "$b")
+[[ "$unchanged" = "$second" ]]
 "$bank" "$a" restart
 [[ "$original" == "$(fingerprint "$a")" ]]
 "$bank" "$b" destroy "egsim_$b"
 "$bank" "$b" create
 [[ "$("$bank" "$b" sql -c 'SELECT count(*) FROM integration.run')" = 0 ]]
 [[ "$original" == "$(fingerprint "$a")" ]]
+empty=$(fingerprint "$b")
+if "$bank" "$b" restore < /dev/null 2>"$EVIDENCE/corrupt.txt"; then exit 1; fi
+grep -q 'pg_restore: error:' "$EVIDENCE/corrupt.txt"
+preserved=$(fingerprint "$b")
+[[ "$empty" = "$preserved" ]]
 "$bank" "$b" restore <"$EVIDENCE/a.dump"
 [[ "$original" == "$(fingerprint "$b")" ]]
 echo "Verified loopback OIDC discovery, adapter refusal, isolated reset and post-restart restore $original"

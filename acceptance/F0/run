@@ -7,6 +7,7 @@ javac -version | grep '^javac 21\.' || { echo 'Set JAVA_HOME to JDK 21' >&2; exi
 node --version; npm --version; go version; python3 --version
 echo '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c
 python3 contracts/generate.py --check
+python3 acceptance/fixtures/validate.py
 python3 acceptance/F0/recover.py | tee "$EVIDENCE/recovery.log"
 sha256sum contracts/v1.lock.json acceptance/fixtures/payroll.json
 grep "^| EG01 " EGYPT.md

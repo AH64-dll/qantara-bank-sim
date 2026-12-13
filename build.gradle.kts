@@ -13,7 +13,7 @@ sourceSets {
 }
 dependencies {
     implementation("com.fasterxml.jackson.core:jackson-databind:2.20.1")
-    runtimeOnly("org.postgresql:postgresql:42.7.8")
+    implementation("org.postgresql:postgresql:42.7.8")
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
