@@ -1,0 +1,82 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"bank/simulation/generator"
+)
+
+func TestBankgenCLIEndToEnd(t *testing.T) {
+	manifestPath := filepath.Join("..", "..", "..", "..", "contracts", "examples", "manifest.json")
+	openingPath := filepath.Join("..", "..", "..", "..", "contracts", "examples", "opening.json")
+	tmp := t.TempDir()
+
+	// 1. help
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"help"}, &out, &errBuf); code != 0 {
+		t.Fatalf("help exit=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 2. validate
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"validate", "-manifest", manifestPath, "-opening", openingPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("validate exit=%d stderr=%s", code, errBuf.String())
+	}
+	var report generator.ValidationReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || !report.Valid {
+		t.Fatalf("unexpected validate output: %s err=%v", out.String(), err)
+	}
+
+	// 3. generate full
+	fullNDJSON := filepath.Join(tmp, "full.ndjson")
+	fullSummary := filepath.Join(tmp, "full-summary.json")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"generate", "-manifest", manifestPath, "-opening", openingPath, "-out", fullNDJSON, "-summary", fullSummary}, &out, &errBuf); code != 0 {
+		t.Fatalf("generate exit=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 4. generate prefix + checkpoint at ordinal 3, then resume
+	prefixNDJSON := filepath.Join(tmp, "prefix.ndjson")
+	suffixNDJSON := filepath.Join(tmp, "suffix.ndjson")
+	cpPath := filepath.Join(tmp, "cp.json")
+	resumeSummary := filepath.Join(tmp, "resume-summary.json")
+	if code := run([]string{"generate", "-manifest", manifestPath, "-opening", openingPath, "-stop-at-ordinal", "3", "-out", prefixNDJSON, "-checkpoint-out", cpPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("prefix generate exit=%d stderr=%s", code, errBuf.String())
+	}
+	if code := run([]string{"resume", "-manifest", manifestPath, "-opening", openingPath, "-checkpoint", cpPath, "-out", suffixNDJSON, "-summary", resumeSummary}, &out, &errBuf); code != 0 {
+		t.Fatalf("resume exit=%d stderr=%s", code, errBuf.String())
+	}
+
+	fullBytes, _ := os.ReadFile(fullNDJSON)
+	prefixBytes, _ := os.ReadFile(prefixNDJSON)
+	suffixBytes, _ := os.ReadFile(suffixNDJSON)
+	if !bytes.Equal(fullBytes, append(prefixBytes, suffixBytes...)) {
+		t.Fatalf("prefix + suffix NDJSON does not match full NDJSON")
+	}
+
+	var sFull, sResume generator.RunResult
+	fullSumRaw, _ := os.ReadFile(fullSummary)
+	resSumRaw, _ := os.ReadFile(resumeSummary)
+	_ = json.Unmarshal(fullSumRaw, &sFull)
+	_ = json.Unmarshal(resSumRaw, &sResume)
+	if sFull.StreamDigest != sResume.StreamDigest || sFull.ChainDigest != sResume.ChainDigest {
+		t.Fatalf("CLI digest mismatch: full=%s resume=%s", sFull.StreamDigest, sResume.StreamDigest)
+	}
+
+	// 5. inspect-actors
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"inspect-actors", "-manifest", manifestPath, "-opening", openingPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("inspect-actors exit=%d stderr=%s", code, errBuf.String())
+	}
+	var actors []generator.Actor
+	if err := json.Unmarshal(out.Bytes(), &actors); err != nil || len(actors) == 0 {
+		t.Fatalf("unexpected inspect-actors output: %s err=%v", out.String(), err)
+	}
+}

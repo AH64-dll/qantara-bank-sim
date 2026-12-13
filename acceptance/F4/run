@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+for tool in go gofmt python3 sha256sum diff; do
+    command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+done
+
+EVIDENCE="${EVIDENCE:-evidence/F4/manual-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+mkdir -p "$EVIDENCE"
+
+echo "=== F4 Environment ==="
+go version
+python3 --version
+sha256sum contracts/examples/manifest.json contracts/examples/opening.json acceptance/fixtures/payroll.json | tee "$EVIDENCE/inputs.sha256"
+
+echo "=== F4 Go Format Check ==="
+unformatted="$(gofmt -l simulation/generator)"
+if [[ -n "$unformatted" ]]; then
+    echo "Unformatted Go files:" >&2
+    echo "$unformatted" >&2
+    exit 1
+fi
+echo "gofmt clean"
+
+echo "=== F4 Go Vet & Unit/Race Tests ==="
+go vet ./simulation/generator/...
+go test -count=1 -v -race ./simulation/generator/... | tee "$EVIDENCE/go-test.log"
+
+echo "=== F4 Build bankgen CLI ==="
+BIN_DIR="$EVIDENCE/bin"
+mkdir -p "$BIN_DIR"
+go build -trimpath -buildvcs=false -o "$BIN_DIR/bankgen" ./simulation/generator/cmd/bankgen
+sha256sum "$BIN_DIR/bankgen" | tee "$EVIDENCE/build.sha256"
+
+echo "=== F4 Independent Black-Box Acceptance Suite ==="
+python3 acceptance/F4/verify_f4.py "$BIN_DIR/bankgen" "$EVIDENCE"
+
+echo "=== F4 Stream Reproduction Diff ==="
+diff -u "$EVIDENCE/run1.ndjson" "$EVIDENCE/run2.ndjson"
+sha256sum "$EVIDENCE/run1.ndjson" "$EVIDENCE/run2.ndjson" "$EVIDENCE/report.json" | tee "$EVIDENCE/outputs.sha256"
+
+echo "F4 verification complete. Evidence recorded under $EVIDENCE"
