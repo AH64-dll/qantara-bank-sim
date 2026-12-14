@@ -62,10 +62,10 @@ import org.postgresql.ds.PGSimpleDataSource;
  */
 final class PaymentsAcceptanceTest {
 
-    private static final LocalDate DAY_1 = LocalDate.of(2026, 3, 1);
-    private static final Instant T0 = Instant.parse("2026-03-01T08:00:00Z");
-    private static final Instant T_END = Instant.parse("2026-03-31T23:59:59Z");
-    private static final String DIGEST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static final LocalDate DAY_1 = LocalDate.of(2026, 3, 1);
+    static final Instant T0 = Instant.parse("2026-03-01T08:00:00Z");
+    static final Instant T_END = Instant.parse("2026-03-31T23:59:59Z");
+    static final String DIGEST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     @Test
     void goldenPayrollFixtureCashCountsRetriesAndSecrecy() throws Exception {
@@ -418,7 +418,7 @@ final class PaymentsAcceptanceTest {
 
     // ---- Test Environment Bootstrap (uses JDBC against agreed accounts.account contract) ----
 
-    private record Env(
+    record Env(
             UUID run,
             UUID branchA,
             UUID branchB,
@@ -437,7 +437,7 @@ final class PaymentsAcceptanceTest {
             AccessService access,
             PaymentService payments) {}
 
-    private static DataSource requireProvisionedDb() throws SQLException {
+    static DataSource requireProvisionedDb() throws SQLException {
         String url = System.getenv("BANK_DB_URL");
         String user = System.getenv("BANK_DB_USER");
         String password = System.getenv("BANK_DB_PASSWORD");
@@ -458,7 +458,7 @@ final class PaymentsAcceptanceTest {
         return ds;
     }
 
-    private static Env seedEnvironment(DataSource ds) throws SQLException {
+    static Env seedEnvironment(DataSource ds) throws SQLException {
         AccessService access = new AccessService(ds::getConnection);
         OrganizationService org = access.organization();
         PaymentService payments = new PaymentService(ds, access);
@@ -574,7 +574,7 @@ final class PaymentsAcceptanceTest {
         }
     }
 
-    private static UUID insertTemplate(
+    static UUID insertTemplate(
             OrganizationService org, Connection conn, UUID run, String code, Book book, UUID actor, UUID corr) throws SQLException {
         UUID id = UUID.randomUUID();
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -622,7 +622,7 @@ final class PaymentsAcceptanceTest {
         return id;
     }
 
-    private static UUID insertAccount(
+    static UUID insertAccount(
             Connection conn, UUID run, UUID branch, String ref, Book book, UUID templateId, UUID actor, UUID corr)
             throws SQLException {
         UUID id = UUID.randomUUID();
@@ -646,7 +646,7 @@ final class PaymentsAcceptanceTest {
         return id;
     }
 
-    private static void insertPartyLink(
+    static void insertPartyLink(
             Connection conn, UUID run, UUID accountId, UUID personId, UUID companyId, UUID actor, UUID corr)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -666,7 +666,7 @@ final class PaymentsAcceptanceTest {
         }
     }
 
-    private static void grantBranchBook(
+    static void grantBranchBook(
             AccessService access, Connection conn, UUID run, UUID person, String role, String action,
             String purpose, UUID branch, bank.access.Book book, UUID issuer, UUID reviewer) throws SQLException {
         access.issueRoleGrant(conn, new RoleGrantSpec(
@@ -675,7 +675,7 @@ final class PaymentsAcceptanceTest {
                 10_000_000L, null, false, null, T0.minusSeconds(60), T_END, issuer, reviewer, UUID.randomUUID(), null));
     }
 
-    private static void grantAccount(
+    static void grantAccount(
             AccessService access, Connection conn, UUID run, UUID person, String role, String action,
             String purpose, UUID accountId, UUID issuer, UUID reviewer) throws SQLException {
         access.issueRoleGrant(conn, new RoleGrantSpec(
@@ -684,7 +684,7 @@ final class PaymentsAcceptanceTest {
                 10_000_000L, null, false, null, T0.minusSeconds(60), T_END, issuer, reviewer, UUID.randomUUID(), null));
     }
 
-    private static void grantInstitution(
+    static void grantInstitution(
             AccessService access, Connection conn, UUID run, UUID person, String role, String action,
             String purpose, UUID issuer, UUID reviewer) throws SQLException {
         access.issueRoleGrant(conn, new RoleGrantSpec(

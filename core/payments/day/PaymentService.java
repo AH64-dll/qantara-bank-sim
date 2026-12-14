@@ -3,6 +3,7 @@ package bank.payments.day;
 import bank.access.AccessDecision;
 import bank.access.AccessDenialCode;
 import bank.access.AccessDeniedException;
+import bank.access.AccessRequest;
 import bank.access.AccessService;
 import bank.access.ApprovalCommand;
 import bank.access.ApprovalDecision;
@@ -48,25 +49,31 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
+import java.sql.Array;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
@@ -245,7 +252,7 @@ public final class PaymentService {
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
                             PaymentAuthorization.ACTION_OPENING_CASH,
                             PaymentAuthorization.PURPOSE_BRANCH_CASH,
-                            unit.book(), amount, PaymentAuthorization.cairoBusinessDayStart(period.businessDate()));
+                            amount);
 
                     UUID instructionId = UUID.randomUUID();
                     UUID revisionId = UUID.randomUUID();
@@ -353,7 +360,9 @@ public final class PaymentService {
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
                             PaymentAuthorization.ACTION_CASH_DEPOSIT,
                             PaymentAuthorization.PURPOSE_BRANCH_CASH,
-                            acct.book(), amount, PaymentAuthorization.cairoBusinessDayStart(period.businessDate()));
+                            amount);
+                    acct = lockAccountsForShare(tx, ctx.runId(), List.of(acct.id()), ctx.correlationId(), true, true)
+                            .get(acct.id());
 
                     UUID instructionId = UUID.randomUUID();
                     UUID revisionId = UUID.randomUUID();
@@ -463,7 +472,9 @@ public final class PaymentService {
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
                             PaymentAuthorization.ACTION_CASH_WITHDRAWAL,
                             PaymentAuthorization.PURPOSE_BRANCH_CASH,
-                            acct.book(), amount, PaymentAuthorization.cairoBusinessDayStart(period.businessDate()));
+                            amount);
+                    acct = lockAccountsForShare(tx, ctx.runId(), List.of(acct.id()), ctx.correlationId(), true, true)
+                            .get(acct.id());
 
                     UUID instructionId = UUID.randomUUID();
                     UUID revisionId = UUID.randomUUID();
@@ -968,9 +979,12 @@ public final class PaymentService {
                         try {
                             AccountInfo credit = auth.requireActiveAccountById(
                                     tx, ctx.runId(), item.destinationAccountId(), ctx.correlationId(), "creditAccountId");
+                            Map<UUID, AccountInfo> lockedPair = lockAccountsForShare(
+                                    tx, ctx.runId(), List.of(debit.id(), credit.id()), ctx.correlationId(), true, true);
                             String effect = "payroll:" + inst.id() + ":r" + curRev.revision() + ":" + item.itemKey();
                             PostedTransferLegs legs = postAccountToAccount(
-                                    tx, ctx, period, inst.id(), curRev.id(), effect, debit, credit, item.amountPiastres());
+                                    tx, ctx, period, inst.id(), curRev.id(), effect,
+                                    lockedPair.get(debit.id()), lockedPair.get(credit.id()), item.amountPiastres());
                             repo.updatePayrollItemState(tx, ctx.runId(), item.id(), "POSTED", effect,
                                     legs.posting().journalId(), null, ctx.actorId(), ctx.correlationId());
                             postingIds.add(legs.posting().journalId().toString());
@@ -1209,7 +1223,11 @@ public final class PaymentService {
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
                             PaymentAuthorization.ACTION_SUBMIT_TRANSFER,
                             PaymentAuthorization.PURPOSE_CUSTOMER_PAYMENTS,
-                            debit.book(), amount, PaymentAuthorization.cairoBusinessDayStart(period.businessDate()));
+                            amount);
+                    Map<UUID, AccountInfo> lockedPair = lockAccountsForShare(
+                            tx, ctx.runId(), List.of(debit.id(), credit.id()), ctx.correlationId(), true, true);
+                    debit = lockedPair.get(debit.id());
+                    credit = lockedPair.get(credit.id());
 
                     repo.insertInstruction(tx, ctx.runId(), instructionId, InstructionKind.TRANSFER,
                             owner.partyId(), owner.partyKind(), req.clientInstructionId(), creationHash,
@@ -1342,9 +1360,12 @@ public final class PaymentService {
                                 InstructionState.PENDING_APPROVAL.name(), false, List.of())));
                     }
 
+                    Map<UUID, AccountInfo> lockedPair = lockAccountsForShare(
+                            tx, ctx.runId(), List.of(debit.id(), credit.id()), ctx.correlationId(), true, true);
                     String effect = "transfer:" + inst.id() + ":r" + curRev.revision();
                     PostedTransferLegs legs = postAccountToAccount(
-                            tx, ctx, period, inst.id(), curRev.id(), effect, debit, credit, curRev.totalPiastres());
+                            tx, ctx, period, inst.id(), curRev.id(), effect,
+                            lockedPair.get(debit.id()), lockedPair.get(credit.id()), curRev.totalPiastres());
                     InstructionRow updated = repo.updateInstruction(tx, ctx.runId(), inst.id(),
                             InstructionState.POSTED, inst.currentRevision(), legs.posting().journalId(),
                             ctx.actorId(), ctx.correlationId());
@@ -1449,6 +1470,8 @@ public final class PaymentService {
                             .orElseThrow();
                     UUID originalJournalId = resolveOriginalJournalForReversal(tx, ctx.runId(), orig, origRev,
                             payrollItemKey, ctx.correlationId());
+                    Set<UUID> affectedAccounts = collectAffectedAccountsForJournal(tx, ctx.runId(), originalJournalId);
+                    lockAccountsForShare(tx, ctx.runId(), affectedAccounts, ctx.correlationId(), false, true);
                     long remainingEligible = computeRemainingReversibleAmount(tx, ctx.runId(), originalJournalId);
                     if (amount > remainingEligible) {
                         throw new PaymentException(PaymentErrorCode.REVERSAL_EXCEEDED, ctx.correlationId(),
@@ -1606,12 +1629,10 @@ public final class PaymentService {
                                 InstructionState.REJECTED.name(), false, List.of())));
                     }
 
-                    Book primaryBook = resolvePrimaryBookForJournal(tx, ctx.runId(), curRev.originalJournalId());
                     auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, grantRef.get(),
                             PaymentAuthorization.ACTION_APPROVE_REVERSAL,
                             PaymentAuthorization.PURPOSE_PAYMENT_OPS,
-                            primaryBook, curRev.totalPiastres(),
-                            PaymentAuthorization.cairoBusinessDayStart(period.businessDate()));
+                            curRev.totalPiastres());
 
                     PostingResult posted = postReversalJournal(tx, ctx, period, inst, curRev);
                     InstructionRow updated = repo.updateInstruction(tx, ctx.runId(), inst.id(),
@@ -1684,6 +1705,8 @@ public final class PaymentService {
                                 hold.released(), hold.remaining(), hold.state().name(), hold.expires())));
                     }
 
+                    acct = lockAccountsForShare(tx, ctx.runId(), List.of(acct.id()), ctx.correlationId(), true, true)
+                            .get(acct.id());
                     UUID instructionId = UUID.randomUUID();
                     UUID revisionId = UUID.randomUUID();
                     InstructionRow inst = repo.insertInstruction(tx, ctx.runId(), instructionId,
@@ -1722,6 +1745,13 @@ public final class PaymentService {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(req, "req");
         long captureAmount = parsePositiveMoney(req.captureAmount(), ctx.correlationId(), "captureAmount");
+        if (req.captureId() != null) {
+            validateId(req.captureId(), ctx.correlationId(), "captureId");
+        }
+        if (!req.releaseRemainder() && req.captureId() == null) {
+            throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                    "captureId", "Partial hold capture requires a stable captureId");
+        }
 
         ObjectNode input = MAPPER.createObjectNode()
                 .put("instructionId", req.instructionId().toString())
@@ -1730,23 +1760,36 @@ public final class PaymentService {
                 .put("captureAmount", captureAmount)
                 .put("currency", MoneyMath.CURRENCY_EGP)
                 .put("releaseRemainder", req.releaseRemainder());
+        if (req.captureId() != null) {
+            input.put("captureId", req.captureId());
+        }
+        String captureHash = CommandStore.digest(input);
 
+        AtomicReference<AccessDecision> decisionRef = new AtomicReference<>();
         CommandStore.Result res = executeCommand(ctx, "payments.hold.capture", input,
                 tx -> {
                     InstructionRow inst = repo.findInstruction(tx, ctx.runId(), req.instructionId(), false)
                             .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
                                     ctx.correlationId(), "instructionId", "Hold instruction not found in run"));
+                    if (inst.kind() != InstructionKind.HOLD) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Instruction is not a HOLD instruction");
+                    }
                     RevisionRow rev = repo.findRevision(tx, ctx.runId(), inst.id(), inst.currentRevision())
                             .orElseThrow();
+                    if (rev.sourceAccountId() == null) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Hold instruction has no source account");
+                    }
                     AccountInfo debit = auth.requireActiveAccountById(
                             tx, ctx.runId(), rev.sourceAccountId(), ctx.correlationId(), "debitAccountId");
-                    auth.requireGrant(tx, ctx,
+                    AccessDecision dec = auth.requireGrant(tx, ctx,
                             PaymentAuthorization.ACTION_CAPTURE_HOLD,
                             PaymentAuthorization.PURPOSE_PAYMENT_OPS,
                             "ACCOUNT", debit.id(), debit.branchId(), debit.book(), captureAmount);
+                    decisionRef.set(dec);
                 },
                 tx -> {
-                    PeriodRecord period = requireOpenPeriod(tx, ctx);
                     InstructionRow inst = repo.findInstruction(tx, ctx.runId(), req.instructionId(), true)
                             .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
                                     ctx.correlationId(), "instructionId", "Hold instruction not found in run"));
@@ -1756,16 +1799,68 @@ public final class PaymentService {
                     }
                     RevisionRow rev = repo.findRevision(tx, ctx.runId(), inst.id(), inst.currentRevision())
                             .orElseThrow();
-                    AccountInfo debit = auth.requireActiveAccountById(
+                    if (rev.sourceAccountId() == null) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Hold instruction has no source account");
+                    }
+                    HoldRecord holdPreview = HoldService.getHold(tx, ctx.runId(), req.holdId())
+                            .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
+                                    ctx.correlationId(), "holdId", "Hold not found in run"));
+                    if (!holdPreview.instructionId().equals(inst.id())
+                            || !holdPreview.accountId().equals(rev.sourceAccountId())) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "holdId", "Hold does not belong to the specified hold instruction and source account");
+                    }
+
+                    // Durable domain-keyed capture idempotency/conflict check before cap reservation or posting.
+                    if (req.captureId() != null) {
+                        Optional<HoldCaptureRow> existingCapture = findHoldCaptureByDomainId(
+                                tx, ctx.runId(), req.holdId(), req.captureId());
+                        if (existingCapture.isPresent()) {
+                            HoldCaptureRow row = existingCapture.get();
+                            if (!row.requestHash().equals(captureHash)) {
+                                throw new PaymentException(PaymentErrorCode.INTENT_CONFLICT, ctx.correlationId(),
+                                        "captureId", "Hold captureId already exists with a different payload");
+                            }
+                            return new CommandStore.Result(200, toHoldCaptureJson(row.toResult()));
+                        }
+                    }
+
+                    if (holdPreview.state() != bank.accounting.HoldState.ACTIVE) {
+                        throw new PaymentException(PaymentErrorCode.HOLD_NOT_ACTIVE, ctx.correlationId(),
+                                "holdId", "Hold is not ACTIVE (state=" + holdPreview.state() + ")");
+                    }
+                    if (req.captureId() == null
+                            && (holdPreview.captured() > 0L || captureAmount < holdPreview.original())) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "captureId", "Partial hold capture requires a stable captureId");
+                    }
+
+                    PeriodRecord period = requireOpenPeriod(tx, ctx);
+                    AccountInfo debitLookup = auth.requireActiveAccountById(
                             tx, ctx.runId(), rev.sourceAccountId(), ctx.correlationId(), "debitAccountId");
-                    AccountInfo credit = auth.requireActiveAccountByReference(
+                    AccountInfo creditLookup = auth.requireActiveAccountByReference(
                             tx, ctx.runId(), req.creditAccountReference(), ctx.correlationId(), "creditAccountReference");
-                    if (debit.id().equals(credit.id())) {
+                    if (debitLookup.id().equals(creditLookup.id())) {
                         throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
                                 "creditAccountReference", "Debit and credit accounts must be distinct");
                     }
 
-                    String effect = "capture:" + req.holdId() + ":" + ctx.requestKey();
+                    auth.reserveRoleGrantDailyCapIfPresent(tx, ctx, decisionRef.get(),
+                            PaymentAuthorization.ACTION_CAPTURE_HOLD,
+                            PaymentAuthorization.PURPOSE_PAYMENT_OPS,
+                            captureAmount);
+
+                    Map<UUID, AccountInfo> lockedAccounts = lockAccountsForShare(
+                            tx, ctx.runId(), List.of(debitLookup.id(), creditLookup.id()),
+                            ctx.correlationId(), true, true);
+                    AccountInfo debit = lockedAccounts.get(debitLookup.id());
+                    AccountInfo credit = lockedAccounts.get(creditLookup.id());
+
+                    int priorCaptureCount = countHoldCaptures(tx, ctx.runId(), inst.id());
+                    String effect = req.captureId() != null
+                            ? "capture:id:" + req.holdId() + ":" + req.captureId()
+                            : "capture:" + req.holdId() + ":" + ctx.requestKey();
                     UUID pairId = null;
                     List<PostingLine> lines;
                     String rule;
@@ -1804,8 +1899,21 @@ public final class PaymentService {
                     InstructionState nextState = captured.hold().state() == bank.accounting.HoldState.CAPTURED
                             ? InstructionState.POSTED
                             : InstructionState.APPROVED;
+                    UUID postedJournalToSet = (priorCaptureCount == 0
+                            && captured.hold().state() == bank.accounting.HoldState.CAPTURED
+                            && inst.postedJournalId() == null)
+                            ? captured.posting().journalId()
+                            : null;
+
+                    insertHoldCapture(tx, ctx.runId(), UUID.randomUUID(), inst.id(), captured.hold().id(),
+                            req.captureId(), captureHash, credit.id(), captureAmount, req.releaseRemainder(),
+                            captured.posting().journalId(), pairId,
+                            captured.hold().captured(), captured.hold().remaining(),
+                            captured.hold().state().name(), nextState.name(),
+                            ctx.actorId(), ctx.correlationId());
+
                     InstructionRow updated = repo.updateInstruction(tx, ctx.runId(), inst.id(),
-                            nextState, inst.currentRevision(), captured.posting().journalId(),
+                            nextState, inst.currentRevision(), postedJournalToSet,
                             ctx.actorId(), ctx.correlationId());
                     repo.appendTransition(tx, ctx.runId(), inst.id(), inst.currentRevision(),
                             inst.state(), nextState, "HOLD_CAPTURED",
@@ -1816,7 +1924,7 @@ public final class PaymentService {
                     HoldCaptureResult out = new HoldCaptureResult(
                             inst.id(), captured.hold().id(), captured.posting().journalId(), pairId,
                             captured.hold().captured(), captured.hold().remaining(),
-                            captured.hold().state().name(), nextState);
+                            captured.hold().state().name(), nextState, req.captureId());
                     return new CommandStore.Result(200, toHoldCaptureJson(out));
                 });
         return fromHoldCaptureJson(res.body());
@@ -1838,10 +1946,19 @@ public final class PaymentService {
                     InstructionRow inst = repo.findInstruction(tx, ctx.runId(), req.instructionId(), false)
                             .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
                                     ctx.correlationId(), "instructionId", "Hold instruction not found in run"));
+                    if (inst.kind() != InstructionKind.HOLD) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Instruction is not a HOLD instruction");
+                    }
                     RevisionRow rev = repo.findRevision(tx, ctx.runId(), inst.id(), inst.currentRevision())
                             .orElseThrow();
+                    if (rev.sourceAccountId() == null) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Hold instruction has no source account");
+                    }
                     AccountInfo debit = auth.findAccountById(tx, ctx.runId(), rev.sourceAccountId())
-                            .orElseThrow();
+                            .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
+                                    ctx.correlationId(), "debitAccountId", "Hold source account not found in run"));
                     auth.requireGrant(tx, ctx,
                             PaymentAuthorization.ACTION_RELEASE_HOLD,
                             PaymentAuthorization.PURPOSE_PAYMENT_OPS,
@@ -1851,9 +1968,36 @@ public final class PaymentService {
                     InstructionRow inst = repo.findInstruction(tx, ctx.runId(), req.instructionId(), true)
                             .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
                                     ctx.correlationId(), "instructionId", "Hold instruction not found in run"));
+                    if (inst.kind() != InstructionKind.HOLD) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Instruction is not a HOLD instruction");
+                    }
                     RevisionRow rev = repo.findRevision(tx, ctx.runId(), inst.id(), inst.currentRevision())
                             .orElseThrow();
-                    AccountInfo debit = auth.findAccountById(tx, ctx.runId(), rev.sourceAccountId()).orElseThrow();
+                    if (rev.sourceAccountId() == null) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "instructionId", "Hold instruction has no source account");
+                    }
+
+                    HoldRecord holdPreview = HoldService.getHold(tx, ctx.runId(), req.holdId())
+                            .orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND,
+                                    ctx.correlationId(), "holdId", "Hold not found in run"));
+                    // Follow global lock order: accounts.account (FOR SHARE, asc) -> accounts.position (FOR UPDATE) -> accounts.hold (FOR UPDATE).
+                    Map<UUID, AccountInfo> lockedAccounts = lockAccountsForShare(
+                            tx, ctx.runId(), List.of(rev.sourceAccountId(), holdPreview.accountId()),
+                            ctx.correlationId(), false, false);
+                    AccountInfo debit = lockedAccounts.get(rev.sourceAccountId());
+                    lockPositionExclusive(tx, ctx.runId(), holdPreview.accountId());
+                    HoldRecord lockedHold = lockHoldExclusive(tx, ctx.runId(), req.holdId(), ctx.correlationId());
+                    if (!lockedHold.instructionId().equals(inst.id())
+                            || !lockedHold.accountId().equals(rev.sourceAccountId())) {
+                        throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                                "holdId", "Hold does not belong to the specified hold instruction and source account");
+                    }
+                    if (debit.isClosed()) {
+                        throw new PaymentException(PaymentErrorCode.ACCOUNT_INACTIVE, ctx.correlationId(),
+                                "debitAccountId", "Account is CLOSED");
+                    }
 
                     HoldRecord hold = releaseHoldSafe(tx, ctx.runId(), req.holdId(), releaseAmount,
                             ctx.actorId(), ctx.correlationId());
@@ -1909,12 +2053,61 @@ public final class PaymentService {
             List<PayrollItemRow> rawItems = inst.kind() == InstructionKind.PAYROLL
                     ? repo.listPayrollItems(tx, ctx.runId(), rev.id())
                     : List.of();
+            List<HoldCaptureRow> holdCaptures = inst.kind() == InstructionKind.HOLD
+                    ? listHoldCaptures(tx, ctx.runId(), inst.id())
+                    : List.of();
 
-            UUID recipientScopedAccountId = authorizeInstructionRead(tx, ctx, inst, rev, rawItems);
+            ReadAuthorization readAuth = authorizeInstructionRead(tx, ctx, inst, rev, rawItems, holdCaptures);
             AccountInfo src = rev.sourceAccountId() == null ? null
                     : auth.findAccountById(tx, ctx.runId(), rev.sourceAccountId()).orElse(null);
             AccountInfo dst = rev.targetAccountId() == null ? null
                     : auth.findAccountById(tx, ctx.runId(), rev.targetAccountId()).orElse(null);
+
+            if (readAuth.isRecipientScoped()) {
+                List<PayrollItemView> itemViews = new ArrayList<>();
+                List<String> refs = new ArrayList<>();
+                long ownTotal = 0L;
+                if (inst.kind() == InstructionKind.PAYROLL) {
+                    for (PayrollItemRow item : rawItems) {
+                        if (!"POSTED".equals(item.state())
+                                || !readAuth.recipientAccountIds().contains(item.destinationAccountId())) {
+                            continue;
+                        }
+                        String destRef = auth.findAccountById(tx, ctx.runId(), item.destinationAccountId())
+                                .map(AccountInfo::reference).orElse(item.destinationAccountId().toString());
+                        itemViews.add(new PayrollItemView(item.id(), item.itemKey(), destRef, item.amountPiastres(),
+                                item.state(), null, item.journalId(), null));
+                        ownTotal = MoneyMath.addExact(ownTotal, item.amountPiastres(), "recipientOwnTotal");
+                        if (item.journalId() != null && !refs.contains(item.journalId().toString())) {
+                            refs.add(item.journalId().toString());
+                        }
+                    }
+                } else if (inst.kind() == InstructionKind.HOLD) {
+                    for (HoldCaptureRow cap : holdCaptures) {
+                        if (!readAuth.recipientAccountIds().contains(cap.creditAccountId())) {
+                            continue;
+                        }
+                        ownTotal = MoneyMath.addExact(ownTotal, cap.amountPiastres(), "recipientOwnTotal");
+                        if (!refs.contains(cap.journalId().toString())) {
+                            refs.add(cap.journalId().toString());
+                        }
+                    }
+                } else {
+                    ownTotal = rev.totalPiastres();
+                    if (inst.postedJournalId() != null) {
+                        refs.add(inst.postedJournalId().toString());
+                    }
+                }
+                String recipientTargetRef = (dst != null && readAuth.recipientAccountIds().contains(dst.id()))
+                        ? dst.reference()
+                        : null;
+                return new InstructionDetail(
+                        inst.id(), inst.kind(), null, InstructionState.POSTED,
+                        1, 1L, null, null,
+                        null, recipientTargetRef,
+                        null, ownTotal, rev.currency(), rev.policy(),
+                        null, List.of(), List.copyOf(refs), List.copyOf(itemViews), List.of());
+            }
 
             List<PayrollItemView> itemViews = new ArrayList<>();
             List<String> refs = new ArrayList<>();
@@ -1922,9 +2115,6 @@ public final class PaymentService {
                 refs.add(inst.postedJournalId().toString());
             }
             for (PayrollItemRow item : rawItems) {
-                if (recipientScopedAccountId != null && !recipientScopedAccountId.equals(item.destinationAccountId())) {
-                    continue;
-                }
                 String destRef = auth.findAccountById(tx, ctx.runId(), item.destinationAccountId())
                         .map(AccountInfo::reference).orElse(item.destinationAccountId().toString());
                 itemViews.add(new PayrollItemView(item.id(), item.itemKey(), destRef, item.amountPiastres(),
@@ -1933,17 +2123,22 @@ public final class PaymentService {
                     refs.add(item.journalId().toString());
                 }
             }
+            for (HoldCaptureRow cap : holdCaptures) {
+                if (!refs.contains(cap.journalId().toString())) {
+                    refs.add(cap.journalId().toString());
+                }
+            }
 
             List<TransitionView> transitions = repo.listTransitions(tx, ctx.runId(), inst.id());
-            List<String> actions = allowedNextActions(inst, recipientScopedAccountId != null);
+            List<String> actions = allowedNextActions(inst, false);
 
             return new InstructionDetail(
                     inst.id(), inst.kind(), inst.clientInstructionId(), inst.state(),
                     inst.currentRevision(), inst.version(), inst.parentInstructionId(), inst.makerActorId(),
-                    recipientScopedAccountId != null ? null : (src == null ? null : src.reference()),
+                    src == null ? null : src.reference(),
                     dst == null ? null : dst.reference(),
                     rev.cashUnitId(), rev.totalPiastres(), rev.currency(), rev.policy(),
-                    recipientScopedAccountId != null ? null : inst.postedJournalId(),
+                    inst.postedJournalId(),
                     actions, List.copyOf(refs), List.copyOf(itemViews), transitions);
         });
     }
@@ -2042,7 +2237,17 @@ public final class PaymentService {
             List<PayrollItemRow> rawItems = inst.kind() == InstructionKind.PAYROLL
                     ? repo.listPayrollItems(tx, ctx.runId(), rev.id())
                     : List.of();
-            authorizeInstructionRead(tx, ctx, inst, rev, rawItems);
+            List<HoldCaptureRow> holdCaptures = inst.kind() == InstructionKind.HOLD
+                    ? listHoldCaptures(tx, ctx.runId(), inst.id())
+                    : List.of();
+            ReadAuthorization readAuth = authorizeInstructionRead(tx, ctx, inst, rev, rawItems, holdCaptures);
+            if (readAuth.isRecipientScoped()) {
+                auth.denyAndThrow(tx, ctx, readAuth.principal().actorId(), readAuth.principal().personId(), null,
+                        PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
+                        "INSTRUCTION", inst.id(), PaymentAuthorization.PURPOSE_PAYMENT_READ,
+                        AccessDenialCode.SCOPE_MISMATCH, "instructionId",
+                        "Recipients cannot read raw instruction outbox events");
+            }
             return repo.listOutboxEventsForAggregate(tx, ctx.runId(), instructionId);
         });
     }
@@ -2176,6 +2381,16 @@ public final class PaymentService {
             }
             lockedCashUnits.put(unit.id(), unit);
         }
+
+        // Lock all affected accounts FOR SHARE in strict ascending UUID order against concurrent closure
+        // before locking positions/posting the reversal journal.
+        Set<UUID> affectedAccounts = collectAffectedAccountsForJournal(tx, ctx.runId(), originalJournalId);
+        for (OrigLine ol : origLines) {
+            if (ol.accountId() != null) {
+                affectedAccounts.add(ol.accountId());
+            }
+        }
+        lockAccountsForShare(tx, ctx.runId(), affectedAccounts, ctx.correlationId(), false, true);
 
         // A reversal offsets the exact subsidiary targets of the original.
         // A new pair would leave the original cross-book exposure open.
@@ -2329,45 +2544,55 @@ public final class PaymentService {
                 "instructionId", "Instruction revision has no scopeable account or cash unit");
     }
 
+    private record ReadAuthorization(ScopedPrincipal principal, Set<UUID> recipientAccountIds) {
+        boolean isRecipientScoped() {
+            return !recipientAccountIds.isEmpty();
+        }
+    }
+
     /**
      * Authorizes instruction read access under EG07 secrecy rules.
-     * Returns non-null destination accountId if access was granted strictly as a posted-payment recipient
-     * (in which case caller must redact other recipients' payroll items).
+     * Any caller who does not own the source account and owns one or more destination accounts
+     * receives strictly least-privilege recipient scoping regardless of additional roles held.
      */
-    private UUID authorizeInstructionRead(
+    private ReadAuthorization authorizeInstructionRead(
             Connection tx,
             PaymentContext ctx,
             InstructionRow inst,
             RevisionRow rev,
-            List<PayrollItemRow> payrollItems) throws SQLException {
+            List<PayrollItemRow> payrollItems,
+            List<HoldCaptureRow> holdCaptures) throws SQLException {
         ScopedPrincipal principal = auth.requireActiveHumanPrincipal(tx, ctx,
                 PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
                 PaymentAuthorization.PURPOSE_PAYMENT_READ,
                 "INSTRUCTION", inst.id());
 
-        // Check if caller is strictly a recipient owner (not source owner and not a company/staff operator)
-        // viewing a posted incoming payment.
-        boolean ownsSource = auth.isPersonAccountOwner(tx, ctx.runId(), rev.sourceAccountId(),
-                principal.personId(), ctx.asOf());
+        boolean ownsSource = rev.sourceAccountId() != null && auth.isPersonAccountOwner(
+                tx, ctx.runId(), rev.sourceAccountId(), principal.personId(), ctx.asOf());
         if (!ownsSource) {
-            UUID ownedDest = null;
+            Set<UUID> ownedDestAccounts = new LinkedHashSet<>();
             if (rev.targetAccountId() != null
                     && auth.isPersonAccountOwner(tx, ctx.runId(), rev.targetAccountId(), principal.personId(), ctx.asOf())) {
-                ownedDest = rev.targetAccountId();
-            } else if (inst.kind() == InstructionKind.PAYROLL) {
+                ownedDestAccounts.add(rev.targetAccountId());
+            }
+            if (inst.kind() == InstructionKind.PAYROLL) {
                 for (PayrollItemRow item : payrollItems) {
                     if (auth.isPersonAccountOwner(tx, ctx.runId(), item.destinationAccountId(),
                             principal.personId(), ctx.asOf())) {
-                        ownedDest = item.destinationAccountId();
-                        break;
+                        ownedDestAccounts.add(item.destinationAccountId());
                     }
                 }
             }
-            if (ownedDest != null) {
-                Set<String> roles = auth.loadActiveRolesForPerson(tx, ctx.runId(), principal.personId(), ctx.asOf());
-                boolean isOnlyCustomerRecipient = roles.contains("INDIVIDUAL_CUSTOMER") && roles.size() == 1;
-                if (isOnlyCustomerRecipient) {
-                    // EG07: Recipients cannot inspect unposted / pending instructions of another party.
+            if (inst.kind() == InstructionKind.HOLD) {
+                for (HoldCaptureRow cap : holdCaptures) {
+                    if (auth.isPersonAccountOwner(tx, ctx.runId(), cap.creditAccountId(),
+                            principal.personId(), ctx.asOf())) {
+                        ownedDestAccounts.add(cap.creditAccountId());
+                    }
+                }
+            }
+            if (!ownedDestAccounts.isEmpty()) {
+                if (inst.kind() == InstructionKind.PAYROLL) {
                     if (inst.state() != InstructionState.POSTED && inst.state() != InstructionState.PARTIAL) {
                         auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
                                 PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
@@ -2375,14 +2600,69 @@ public final class PaymentService {
                                 AccessDenialCode.SCOPE_MISMATCH, "instructionId",
                                 "Recipient cannot view unposted instruction");
                     }
-                    AccountInfo destAcct = auth.findAccountById(tx, ctx.runId(), ownedDest).orElseThrow();
+                    Set<UUID> postedOwnedDests = new LinkedHashSet<>();
+                    for (PayrollItemRow item : payrollItems) {
+                        if ("POSTED".equals(item.state()) && ownedDestAccounts.contains(item.destinationAccountId())) {
+                            postedOwnedDests.add(item.destinationAccountId());
+                        }
+                    }
+                    if (postedOwnedDests.isEmpty()) {
+                        auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
+                                PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
+                                "INSTRUCTION", inst.id(), PaymentAuthorization.PURPOSE_PAYMENT_READ,
+                                AccessDenialCode.SCOPE_MISMATCH, "instructionId",
+                                "Recipient has no posted item on this instruction");
+                    }
+                    ownedDestAccounts = postedOwnedDests;
+                } else if (inst.kind() != InstructionKind.HOLD) {
+                    if (inst.state() != InstructionState.POSTED && inst.state() != InstructionState.PARTIAL) {
+                        auth.denyAndThrow(tx, ctx, principal.actorId(), principal.personId(), null,
+                                PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
+                                "INSTRUCTION", inst.id(), PaymentAuthorization.PURPOSE_PAYMENT_READ,
+                                AccessDenialCode.SCOPE_MISMATCH, "instructionId",
+                                "Recipient cannot view unposted instruction");
+                    }
+                }
+
+                if (ownedDestAccounts.size() == 1) {
+                    UUID destId = ownedDestAccounts.iterator().next();
+                    AccountInfo destAcct = auth.findAccountById(tx, ctx.runId(), destId).orElseThrow();
                     String purpose = destAcct.isClosed()
                             ? PaymentAuthorization.PURPOSE_EXCEPTIONAL_DISCLOSURE
                             : PaymentAuthorization.PURPOSE_PAYMENT_READ;
                     auth.requireGrant(tx, ctx, PaymentAuthorization.ACTION_VIEW_INSTRUCTION, purpose,
                             "ACCOUNT", destAcct.id(), destAcct.branchId(), destAcct.book(), null);
-                    return ownedDest;
+                    return new ReadAuthorization(principal, Set.of(destId));
                 }
+
+                Set<UUID> authorizedDests = new LinkedHashSet<>();
+                AccessDecision firstDenial = null;
+                for (UUID destId : ownedDestAccounts) {
+                    AccountInfo destAcct = auth.findAccountById(tx, ctx.runId(), destId).orElseThrow();
+                    String purpose = destAcct.isClosed()
+                            ? PaymentAuthorization.PURPOSE_EXCEPTIONAL_DISCLOSURE
+                            : PaymentAuthorization.PURPOSE_PAYMENT_READ;
+                    AccessDecision dec = accessService.authorize(tx, AccessRequest.of(
+                            ctx.runId(), ctx.actorId(), PaymentAuthorization.ACTION_VIEW_INSTRUCTION, purpose,
+                            ctx.policy(), "ACCOUNT", destAcct.id(), destAcct.branchId(),
+                            PaymentAuthorization.toAccessBook(destAcct.book()), null, ctx.asOf(),
+                            ctx.correlationId(), false));
+                    if (dec.allowed()) {
+                        authorizedDests.add(destId);
+                    } else if (firstDenial == null) {
+                        firstDenial = dec;
+                    }
+                }
+                if (authorizedDests.isEmpty()) {
+                    throw new AccessDeniedException(
+                            firstDenial != null && firstDenial.denialCode() != null
+                                    ? firstDenial.denialCode()
+                                    : AccessDenialCode.NO_ACTIVE_GRANT,
+                            ctx.correlationId(),
+                            "instructionId",
+                            firstDenial != null ? firstDenial.detail() : "Recipient lacks VIEW_INSTRUCTION authority");
+                }
+                return new ReadAuthorization(principal, Set.copyOf(authorizedDests));
             }
         }
 
@@ -2394,14 +2674,14 @@ public final class PaymentService {
                     : PaymentAuthorization.PURPOSE_PAYMENT_READ;
             auth.requireGrant(tx, ctx, PaymentAuthorization.ACTION_VIEW_INSTRUCTION, purpose,
                     "ACCOUNT", acct.id(), acct.branchId(), acct.book(), null);
-            return null;
+            return new ReadAuthorization(principal, Set.of());
         }
         if (rev.cashUnitId() != null) {
             CashUnitView unit = repo.findCashUnit(tx, ctx.runId(), rev.cashUnitId(), false).orElseThrow();
             auth.requireGrant(tx, ctx, PaymentAuthorization.ACTION_VIEW_INSTRUCTION,
                     PaymentAuthorization.PURPOSE_PAYMENT_READ,
                     "BRANCH", unit.branchId(), unit.branchId(), unit.book(), null);
-            return null;
+            return new ReadAuthorization(principal, Set.of());
         }
         throw new PaymentException(PaymentErrorCode.FORBIDDEN, ctx.correlationId(),
                 "instructionId", "Unable to determine read scope for instruction");
@@ -2474,8 +2754,336 @@ public final class PaymentService {
             throw new PaymentException(PaymentErrorCode.INVALID_INPUT, correlationId,
                     "payrollItemKey", "Multi-item payroll reversal requires specifying payrollItemKey");
         }
+        if (orig.kind() == InstructionKind.HOLD) {
+            List<HoldCaptureRow> captures = listHoldCaptures(tx, runId, orig.id());
+            if (payrollItemKey != null) {
+                for (HoldCaptureRow cap : captures) {
+                    if (payrollItemKey.equals(cap.captureId())) {
+                        return cap.journalId();
+                    }
+                }
+                throw new PaymentException(PaymentErrorCode.NOT_FOUND, correlationId,
+                        "captureId", "Hold capture not found for reversal");
+            }
+            if (captures.size() == 1) {
+                return captures.get(0).journalId();
+            }
+            if (captures.size() > 1) {
+                throw new PaymentException(PaymentErrorCode.INVALID_INPUT, correlationId,
+                        "captureId", "Multi-capture hold reversal requires specifying captureId");
+            }
+        }
         throw new PaymentException(PaymentErrorCode.INVALID_INPUT, correlationId,
                 "originalInstructionId", "Original instruction has no posted journal to reverse");
+    }
+
+    // ---- Account Closure Locking, Hold Locking & Durable Hold-Capture Helpers ----
+
+    private record HoldCaptureRow(
+            UUID id,
+            UUID instructionId,
+            UUID holdId,
+            String captureId,
+            String requestHash,
+            UUID creditAccountId,
+            long amountPiastres,
+            boolean releaseRemainder,
+            UUID journalId,
+            UUID reciprocalPairId,
+            long capturedTotal,
+            long remainingAfter,
+            String holdState,
+            InstructionState instructionState) {
+        HoldCaptureResult toResult() {
+            return new HoldCaptureResult(
+                    instructionId, holdId, journalId, reciprocalPairId,
+                    capturedTotal, remainingAfter, holdState, instructionState, captureId);
+        }
+    }
+
+    private Set<UUID> collectAffectedAccountsForJournal(Connection tx, UUID runId, UUID journalId)
+            throws SQLException {
+        Set<UUID> accounts = new TreeSet<>(Comparator.comparing(UUID::toString));
+        String lineAcctSql = """
+                SELECT DISTINCT l.account
+                FROM ledger.line l
+                WHERE l.run = ? AND l.journal = ? AND l.account IS NOT NULL
+                """;
+        try (PreparedStatement ps = tx.prepareStatement(lineAcctSql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, journalId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    accounts.add(rs.getObject(1, UUID.class));
+                }
+            }
+        }
+        String facilityAcctSql = """
+                SELECT DISTINCT p.account
+                FROM ledger.line l
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                JOIN ledger.line_detail d ON d.run = l.run AND d.journal = l.journal AND d.seq = l.seq
+                     AND d.contract IS NOT NULL
+                JOIN accounts.position p ON p.run = d.run AND p.facility = d.contract
+                WHERE l.run = ? AND l.journal = ? AND g.code = '1220'
+                """;
+        try (PreparedStatement ps = tx.prepareStatement(facilityAcctSql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, journalId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    accounts.add(rs.getObject(1, UUID.class));
+                }
+            }
+        }
+        return accounts;
+    }
+
+    private Map<UUID, AccountInfo> lockAccountsForShare(
+            Connection tx,
+            UUID runId,
+            Collection<UUID> accountIds,
+            UUID correlationId,
+            boolean requireActive,
+            boolean rejectClosed) throws SQLException {
+        if (accountIds == null || accountIds.isEmpty()) {
+            return Map.of();
+        }
+        TreeSet<UUID> sorted = new TreeSet<>(Comparator.comparing(UUID::toString));
+        for (UUID id : accountIds) {
+            if (id != null) {
+                sorted.add(id);
+            }
+        }
+        if (sorted.isEmpty()) {
+            return Map.of();
+        }
+        UUID[] idArray = sorted.toArray(UUID[]::new);
+        String sql = """
+                SELECT id, branch, reference, status, book, currency, opened, closed, template
+                FROM accounts.account
+                WHERE run = ? AND id = ANY(?)
+                ORDER BY id ASC
+                FOR SHARE
+                """;
+        Map<UUID, AccountInfo> locked = new LinkedHashMap<>();
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            Array pgArray = tx.createArrayOf("uuid", idArray);
+            try {
+                ps.setArray(2, pgArray);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Date closedDate = rs.getDate("closed");
+                        AccountInfo info = new AccountInfo(
+                                rs.getObject("id", UUID.class),
+                                rs.getObject("branch", UUID.class),
+                                rs.getString("reference"),
+                                rs.getString("status"),
+                                Book.valueOf(rs.getString("book")),
+                                rs.getString("currency"),
+                                rs.getDate("opened").toLocalDate(),
+                                closedDate == null ? null : closedDate.toLocalDate(),
+                                rs.getObject("template", UUID.class));
+                        locked.put(info.id(), info);
+                    }
+                }
+            } finally {
+                pgArray.free();
+            }
+        }
+        for (UUID id : sorted) {
+            AccountInfo info = locked.get(id);
+            if (info == null) {
+                throw new PaymentException(PaymentErrorCode.NOT_FOUND, correlationId,
+                        "account", "Account not found in run");
+            }
+            if (rejectClosed && info.isClosed()) {
+                throw new PaymentException(PaymentErrorCode.ACCOUNT_INACTIVE, correlationId,
+                        "account", "Account is CLOSED");
+            }
+            if (requireActive) {
+                if (!info.isActive()) {
+                    throw new PaymentException(PaymentErrorCode.ACCOUNT_INACTIVE, correlationId,
+                            "account", "Account is not ACTIVE or has been closed");
+                }
+                if (!MoneyMath.CURRENCY_EGP.equals(info.currency())) {
+                    throw new PaymentException(PaymentErrorCode.INVALID_CURRENCY, correlationId,
+                            "account", "Account currency must be EGP");
+                }
+            }
+        }
+        return locked;
+    }
+
+    private void lockPositionExclusive(Connection tx, UUID runId, UUID accountId) throws SQLException {
+        String sql = "SELECT 1 FROM accounts.position WHERE run = ? AND account = ? FOR UPDATE";
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, accountId);
+            ps.executeQuery().close();
+        }
+    }
+
+    private HoldRecord lockHoldExclusive(Connection tx, UUID runId, UUID holdId, UUID correlationId)
+            throws SQLException {
+        String sql = """
+                SELECT id, run, account, instruction, original, captured, released, expires, state, version, updated_at
+                FROM accounts.hold
+                WHERE run = ? AND id = ?
+                FOR UPDATE
+                """;
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, holdId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new PaymentException(PaymentErrorCode.NOT_FOUND, correlationId,
+                            "holdId", "Hold not found in run");
+                }
+                Timestamp updated = rs.getTimestamp("updated_at");
+                return new HoldRecord(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("run", UUID.class),
+                        rs.getObject("account", UUID.class),
+                        rs.getObject("instruction", UUID.class),
+                        rs.getLong("original"),
+                        rs.getLong("captured"),
+                        rs.getLong("released"),
+                        rs.getTimestamp("expires").toInstant(),
+                        bank.accounting.HoldState.valueOf(rs.getString("state")),
+                        rs.getLong("version"),
+                        updated == null ? null : updated.toInstant());
+            }
+        }
+    }
+
+    private Optional<HoldCaptureRow> findHoldCaptureByDomainId(
+            Connection tx, UUID runId, UUID holdId, String captureId) throws SQLException {
+        String sql = """
+                SELECT id, instruction, hold, capture_id, request_hash, credit_account, amount,
+                       release_remainder, journal, reciprocal_pair, captured_total, remaining_after,
+                       hold_state, instruction_state
+                FROM payments.hold_capture
+                WHERE run = ? AND hold = ? AND capture_id = ?
+                """;
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, holdId);
+            ps.setString(3, captureId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(mapHoldCaptureRow(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    private List<HoldCaptureRow> listHoldCaptures(Connection tx, UUID runId, UUID instructionId)
+            throws SQLException {
+        String sql = """
+                SELECT id, instruction, hold, capture_id, request_hash, credit_account, amount,
+                       release_remainder, journal, reciprocal_pair, captured_total, remaining_after,
+                       hold_state, instruction_state
+                FROM payments.hold_capture
+                WHERE run = ? AND instruction = ?
+                ORDER BY created_at ASC, id ASC
+                """;
+        List<HoldCaptureRow> rows = new ArrayList<>();
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, instructionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(mapHoldCaptureRow(rs));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private int countHoldCaptures(Connection tx, UUID runId, UUID instructionId) throws SQLException {
+        String sql = "SELECT count(*) FROM payments.hold_capture WHERE run = ? AND instruction = ?";
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, instructionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private void insertHoldCapture(
+            Connection tx,
+            UUID runId,
+            UUID id,
+            UUID instructionId,
+            UUID holdId,
+            String captureId,
+            String requestHash,
+            UUID creditAccountId,
+            long amountPiastres,
+            boolean releaseRemainder,
+            UUID journalId,
+            UUID reciprocalPairId,
+            long capturedTotal,
+            long remainingAfter,
+            String holdState,
+            String instructionState,
+            UUID actorId,
+            UUID correlationId) throws SQLException {
+        String sql = """
+                INSERT INTO payments.hold_capture (
+                    run, id, instruction, hold, capture_id, request_hash, credit_account, amount,
+                    release_remainder, journal, reciprocal_pair, captured_total, remaining_after,
+                    hold_state, instruction_state, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        try (PreparedStatement ps = tx.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, id);
+            ps.setObject(3, instructionId);
+            ps.setObject(4, holdId);
+            if (captureId != null) {
+                ps.setString(5, captureId);
+            } else {
+                ps.setNull(5, Types.VARCHAR);
+            }
+            ps.setString(6, requestHash);
+            ps.setObject(7, creditAccountId);
+            ps.setLong(8, amountPiastres);
+            ps.setBoolean(9, releaseRemainder);
+            ps.setObject(10, journalId);
+            if (reciprocalPairId != null) {
+                ps.setObject(11, reciprocalPairId);
+            } else {
+                ps.setNull(11, Types.OTHER);
+            }
+            ps.setLong(12, capturedTotal);
+            ps.setLong(13, remainingAfter);
+            ps.setString(14, holdState);
+            ps.setString(15, instructionState);
+            ps.setObject(16, actorId);
+            ps.setObject(17, correlationId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static HoldCaptureRow mapHoldCaptureRow(ResultSet rs) throws SQLException {
+        return new HoldCaptureRow(
+                rs.getObject("id", UUID.class),
+                rs.getObject("instruction", UUID.class),
+                rs.getObject("hold", UUID.class),
+                rs.getString("capture_id"),
+                rs.getString("request_hash"),
+                rs.getObject("credit_account", UUID.class),
+                rs.getLong("amount"),
+                rs.getBoolean("release_remainder"),
+                rs.getObject("journal", UUID.class),
+                rs.getObject("reciprocal_pair", UUID.class),
+                rs.getLong("captured_total"),
+                rs.getLong("remaining_after"),
+                rs.getString("hold_state"),
+                InstructionState.valueOf(rs.getString("instruction_state")));
     }
 
     private long computeRemainingReversibleAmount(Connection tx, UUID runId, UUID originalJournalId)
@@ -3046,6 +3654,9 @@ public final class PaymentService {
         if (r.reciprocalPairId() != null) {
             n.put("reciprocalPairId", r.reciprocalPairId().toString());
         }
+        if (r.captureId() != null) {
+            n.put("captureId", r.captureId());
+        }
         return n;
     }
 
@@ -3058,6 +3669,7 @@ public final class PaymentService {
                 n.get("capturedPiastres").asLong(),
                 n.get("remainingPiastres").asLong(),
                 n.get("holdState").asText(),
-                InstructionState.valueOf(n.get("instructionState").asText()));
+                InstructionState.valueOf(n.get("instructionState").asText()),
+                n.hasNonNull("captureId") ? n.get("captureId").asText() : null);
     }
 }

@@ -258,7 +258,17 @@ public final class PaymentModels {
             UUID holdId,
             String creditAccountReference,
             Money captureAmount,
-            boolean releaseRemainder) {
+            boolean releaseRemainder,
+            String captureId) {
+        public CaptureHoldRequest(
+                UUID instructionId,
+                UUID holdId,
+                String creditAccountReference,
+                Money captureAmount,
+                boolean releaseRemainder) {
+            this(instructionId, holdId, creditAccountReference, captureAmount, releaseRemainder, null);
+        }
+
         public CaptureHoldRequest {
             Objects.requireNonNull(instructionId, "instructionId");
             Objects.requireNonNull(holdId, "holdId");
@@ -266,6 +276,9 @@ public final class PaymentModels {
                 throw new IllegalArgumentException("creditAccountReference is required");
             }
             Objects.requireNonNull(captureAmount, "captureAmount");
+            if (captureId != null && captureId.isBlank()) {
+                throw new IllegalArgumentException("captureId must not be blank when provided");
+            }
         }
     }
 
@@ -299,7 +312,21 @@ public final class PaymentModels {
             long capturedPiastres,
             long remainingPiastres,
             String holdState,
-            InstructionState instructionState) {}
+            InstructionState instructionState,
+            String captureId) {
+        public HoldCaptureResult(
+                UUID instructionId,
+                UUID holdId,
+                UUID journalId,
+                UUID reciprocalPairId,
+                long capturedPiastres,
+                long remainingPiastres,
+                String holdState,
+                InstructionState instructionState) {
+            this(instructionId, holdId, journalId, reciprocalPairId,
+                    capturedPiastres, remainingPiastres, holdState, instructionState, null);
+        }
+    }
 
     public record PayrollItemView(
             UUID id,

@@ -329,12 +329,11 @@ final class PaymentAuthorization {
             AccessDecision decision,
             String action,
             String purpose,
-            Book book,
-            long amountPiastres,
-            Instant periodStart) throws SQLException {
+            long amountPiastres) throws SQLException {
         Instant dailyWindowStart = cairoBusinessDayStart(ctx.asOf().atZone(CAIRO_ZONE).toLocalDate());
         if (decision == null || decision.grantId() == null || decision.personId() == null) {
-            return;
+            throw new PaymentException(PaymentErrorCode.FORBIDDEN, ctx.correlationId(), "grant",
+                    "Missing authority for daily limit reservation");
         }
         for (var budget : bank.access.GrantBudget.limits(conn, ctx.runId(), decision.grantId(), decision.personId())) {
             reserveGrantBucket(conn, ctx, decision, action, purpose, amountPiastres, dailyWindowStart,
