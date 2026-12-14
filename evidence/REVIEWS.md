@@ -53,3 +53,16 @@ Before migration 017, run `F2/20261214T025125Z-823093` reproduced two failures. 
 The F2 restart test resumed from one durable checkpoint. The uninterrupted, resumed and replayed seals produced the same digest across eight steps. A next-day deposit changed the live balance to 26 EGP while the sealed balance stayed at 20 EGP. See the F2 run above for `report.json`.
 
 The clean exports passed 31 F2, 19 F3 and 18 D1 cases before restart and 1, 1 and 2 respectively after restart. All six phases used the same application classes with zero skips. Independent approval and measurements of journal write contention remain open.
+
+## F2 ledger concurrency regression · EG06
+
+Clean exports of `0fc6ea4` on PostgreSQL 17.7, JDK 21.0.12+8 and 12 logical processors passed 32 cases before restart and two after restart with zero skips. Each row covers a separate synthetic run. Rates count new transfers, including retry time. The [method](../SCALE.md#ledger-concurrency-regression) excludes the application and uses a short closed loop.
+
+| F2 run | Writers | Sources | New transfers | Replays | Transfers/s | p50 / p95 / p99 ms |
+|---|---:|---|---:|---:|---:|---|
+| `20261214T025847Z-851412` | 10 | Independent | 200 | 20 | 1103 | 6.57 / 15.21 / 32.11 |
+| `20261214T025847Z-851412` | 10 | Shared | 200 | 20 | 509 | 14.05 / 41.73 / 60.22 |
+| `20261214T025920Z-854800` | 16 | Independent | 1600 | 160 | 1613 | 8.59 / 16.88 / 28.55 |
+| `20261214T025920Z-854800` | 16 | Shared | 1600 | 160 | 677 | 21.21 / 39.90 / 85.58 |
+
+Both books matched expected funding and gross totals. Every acknowledged journal mapping survived restart, with no position drift. Shared sources showed longer waits in these samples. Finance recheck and full R1 qualification remain open.
