@@ -11,7 +11,7 @@ This sequence expands the six milestones in [PLAN.md](PLAN.md). Ticket IDs below
 | F4 | Simulation and independent QA | F0 | Separate generator and expected-result fixtures. Reproduce the same ordered commands and reject invalid funding |
 | F5 | Channels | F0 | Shared design tokens and bilingual mock journeys. Preserve request identity across language changes |
 | D1 | Products and payments | F2, F3 | Open accounts, deposit, approve payroll, withdraw, reverse and reconcile. Prove retries survive restart |
-| D2 | Integration and QA | D1, F4, F5 | Complete deployed bilingual bank day, outbox delivery, live updates, discrepancy review and close restart |
+| D2 | Integration and QA | D1, F4, F5 | [Complete deployed bilingual bank day](D2.md), outbox delivery, live updates, discrepancy review and close restart |
 | P1 | Operations | D2 | Cards, ATM, bills, scheduled payments, complaints, peer settlement and returns. Reconcile duplicate and late messages |
 | P2 | Product teams | D2 | Both financing lifecycles, arrears, asset evidence, profit and interest schedules. Run dual-book fixtures |
 | P3 | Channel teams | D2 | Package customer, branch and employee clients. Run device journeys as P1 and P2 become available |
