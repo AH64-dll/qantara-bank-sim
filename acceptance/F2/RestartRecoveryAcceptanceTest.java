@@ -1,13 +1,16 @@
 package bank.accounting;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -21,10 +24,12 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 final class RestartRecoveryAcceptanceTest {
 
+    private static final Instant CUTOFF = AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(3600);
+    private static final Instant SEALED_AT = CUTOFF.plusSeconds(60);
     private static final String EFFECT_DEBIT_80 = "f2-recovery-debit-80";
 
     @Test
-    void restartAfterCommitAndRetryOriginalEffectKeepsBalanceAt20() throws Exception {
+    void restartRetriesDebitOnceAndResumesDatedCloseAfterNextDayPosting() throws Exception {
         String phase = System.getenv("BANK_RECOVERY_PHASE");
         String statePathStr = System.getenv("BANK_RECOVERY_STATE");
 
@@ -81,6 +86,22 @@ final class RestartRecoveryAcceptanceTest {
             p.setProperty("actor", ctx.actor().toString());
             p.setProperty("journalId", committed.journalId().toString());
             p.setProperty("trialDigest", tb.digest());
+
+            // Compute the uninterrupted reference on the exact same journals.
+            // Roll back only the uncommitted seal, then persist one checkpoint.
+            PeriodService.rollDate(conn, ctx.run(), ctx.period().id(), ctx.period().businessDate().plusDays(1),
+                    CUTOFF, ctx.actor(), UUID.randomUUID());
+            conn.commit();
+            var reference = PeriodService.closeAndSealPeriod(conn, ctx.run(), ctx.period().id(),
+                    List.of(Book.CONV, Book.ISL), SEALED_AT, ctx.actor(), UUID.randomUUID());
+            checkClose(reference);
+            p.setProperty("closeDigest", reference.consolidatedDigest());
+            conn.rollback();
+            var checkpoint = PeriodService.recordCloseStep(conn, ctx.run(), ctx.period().id(), Book.CONV,
+                    PeriodService.STEP_VERIFY_TRIAL_BALANCE, "COMPLETED", "through:" + ctx.period().businessDate(),
+                    tb.digest(), ctx.actor(), UUID.randomUUID());
+            p.setProperty("checkpoint", checkpoint.id().toString());
+            conn.commit();
             return p;
         }
     }
@@ -115,6 +136,66 @@ final class RestartRecoveryAcceptanceTest {
             assertTrue(PositionService.verifyPositions(conn, run).isClean(), "Rebuild must remain clean after restart");
             TrialBalance tb = LedgerService.trialBalance(conn, run, Book.CONV, businessDate);
             assertEquals(expectedDigest, tb.digest(), "Trial balance digest must be identical across restart");
+            assertEquals(PeriodState.CLOSING, PeriodService.getPeriod(conn, run, periodId).orElseThrow().state());
+            var checkpoints = PeriodService.listCloseSteps(conn, run, periodId);
+            assertEquals(1, checkpoints.size());
+            assertEquals(state.getProperty("checkpoint"), checkpoints.getFirst().id().toString());
+
+            var next = PeriodService.getOpenPeriod(conn, run).orElseThrow();
+            assertEquals(businessDate.plusDays(1), next.businessDate());
+            LedgerService.post(conn, PostingRequest.ordinary(run, "next-deposit", "J02:v1", next.id(),
+                    next.businessDate(), AccountingTestSupport.DEFAULT_INSTANT.plusSeconds(86400),
+                    "next-day", actor, UUID.randomUUID(), List.of(
+                    PostingLine.forCashUnit("1020", Book.CONV, branchB, cashB, Side.D, 600L),
+                    PostingLine.forAccount("2010", Book.CONV, branchB, customer, Side.C, 600L))));
+            conn.commit();
+            assertEquals(2600, PositionService.getPosition(conn, run, customer).orElseThrow().booked());
+            var resumed = PeriodService.closeAndSealPeriod(conn, run, periodId,
+                    List.of(Book.ISL, Book.CONV), SEALED_AT, actor, UUID.randomUUID());
+            conn.commit();
+            checkClose(resumed);
+            assertTrue(resumed.steps().contains(checkpoints.getFirst()));
+            assertEquals(state.getProperty("closeDigest"), resumed.consolidatedDigest());
+            var replay = PeriodService.closeAndSealPeriod(conn, run, periodId,
+                    List.of(Book.CONV, Book.ISL), SEALED_AT.plusSeconds(10), actor, UUID.randomUUID());
+            assertEquals(resumed, replay);
+            if ("verify".equals(System.getenv("BANK_RECOVERY_PHASE"))) {
+                new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(
+                        Path.of(System.getenv("EVIDENCE"), "report.json").toFile(), Map.of(
+                                "policy", "ORG-1", "control", "EG06",
+                                "uninterruptedDigest", state.getProperty("closeDigest"),
+                                "resumedDigest", resumed.consolidatedDigest(),
+                                "sealedReplayDigest", replay.consolidatedDigest(),
+                                "cutoff", resumed.sealedPeriod().cutoff().toString(),
+                                "sealedDepositPiastres", resumed.trialBalances().getFirst().byCode("2010")
+                                        .netNormalBalance().toString(),
+                                "liveDepositPiastres", Long.toString(PositionService.getPosition(conn, run, customer)
+                                        .orElseThrow().booked()),
+                                "steps", resumed.steps().size()));
+            }
+            assertEquals(2600, PositionService.getPosition(conn, run, customer).orElseThrow().booked());
+            assertTrue(PositionService.verifyPositions(conn, run).isClean());
+        }
+    }
+
+    private static void checkClose(PeriodRecord.CloseReport report) {
+        assertEquals(PeriodState.SEALED, report.sealedPeriod().state());
+        assertEquals(CUTOFF, report.sealedPeriod().cutoff());
+        assertEquals(SEALED_AT, report.sealedPeriod().sealed());
+        assertEquals(8, report.steps().size());
+        assertEquals(List.of(Book.CONV, Book.ISL), report.trialBalances().stream().map(TrialBalance::book).toList());
+        var conv = report.trialBalances().getFirst();
+        assertEquals(BigInteger.valueOf(18000), conv.grossDebits());
+        assertEquals(BigInteger.valueOf(18000), conv.grossCredits());
+        assertEquals(BigInteger.valueOf(2000), conv.byCode("2010").netNormalBalance());
+        assertEquals(BigInteger.valueOf(2000), conv.byCode("1020").netNormalBalance());
+        assertEquals(BigInteger.ZERO, report.trialBalances().getLast().grossDebits());
+        assertEquals(BigInteger.ZERO, report.trialBalances().getLast().grossCredits());
+        var seals = report.steps().stream().filter(s -> s.step().equals(PeriodService.STEP_SEAL_DIGEST)).toList();
+        assertEquals(2, seals.size());
+        for (var seal : seals) {
+            assertEquals("sealed:" + report.sealedPeriod().businessDate() +
+                    ":journals=" + (seal.book() == Book.CONV ? 2 : 0), seal.checkpoint());
         }
     }
 

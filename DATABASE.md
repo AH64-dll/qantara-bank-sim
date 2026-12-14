@@ -21,6 +21,12 @@ Use one primary financial database per deployment. Scope every business key by s
 4. Apply [accounting checks](LEDGER.md) through the sole posting interface. Persist updated versions, audit, result and outbox atomically. Roll back the whole attempt on failure. Retry serialization errors with the original request key.
 5. To roll the date, take the exclusive period gate, drain in-flight writers, freeze ordinary postings to the old date and open the next. Allow only uniquely keyed close adjustments to the closing date until sealed. Compute reports from dated entries and close adjustments, never from later live positions.
 
+### Period visibility under ORG-1
+
+For EG06, take the exclusive period lock before reading the dated journals. A repeatable-read transaction can still hold a snapshot from before a writer committed. Migration 017 tracks journal writes in the posting transaction by run and period. Each database connection updates one of 64 slots per period. During rollover or seal under repeatable read or serializable isolation, the transition touches all slots, including previously empty ones. A concurrent commit invisible to the closer forces SQLSTATE `40001`. Restart the entire transaction with its original command key. At read committed, the service performs fresh reconciliation queries after obtaining the gate.
+
+These slots coordinate writers. Never use their transaction IDs to calculate balances, sort journal entries or sign a report. The slot count is an initial engineering choice. Measure contention with the scale workload before qualifying capacity. Apply migration 017 before starting concurrent closers and writers. Existing journal entries and historical seals are unchanged.
+
 ## Growth and recovery
 
 Start with ordinary indexed tables. Measure plans for statements, open holds, reconciliation and outbox retrieval under [scale tests](SCALE.md). Trial monthly partitions for large append-only histories when measurements justify them. Keep global operation uniqueness in an unpartitioned registry and test duplicates across month boundaries. Avoid splitting a posting across independent writers.
