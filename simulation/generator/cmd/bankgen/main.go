@@ -169,11 +169,9 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error reading checkpoint: %v\n", err)
 		return 1
 	}
-	var cp generator.Checkpoint
-	dec := json.NewDecoder(bytes.NewReader(cpRaw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cp); err != nil || dec.Decode(new(any)) != io.EOF {
-		fmt.Fprintln(stderr, "expected exactly one checkpoint JSON object")
+	cp, err := generator.ParseCheckpoint(cpRaw)
+	if err != nil {
+		fmt.Fprintln(stderr, "expected exactly one checkpoint JSON object:", err)
 		return 1
 	}
 

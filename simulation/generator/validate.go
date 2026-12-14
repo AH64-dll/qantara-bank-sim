@@ -1,12 +1,9 @@
 package generator
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"regexp"
 	"sort"
@@ -74,19 +71,6 @@ func ParseOpening(raw []byte) ([]OpeningEntry, string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return entries, hex.EncodeToString(sum[:]), nil
-}
-
-func decodeStrictJSON(raw []byte, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return fmt.Errorf("unexpected trailing JSON token")
-	}
-	return nil
 }
 
 // A caller may tighten any single ceiling without disabling the other guards.

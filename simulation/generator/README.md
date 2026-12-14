@@ -1,5 +1,8 @@
 # F4 Deterministic Simulation Generator (`simulation/generator`)
 
+Input manifests, opening balances and checkpoint files must use the exact JSON field names. Repeated names, explicit nulls, invalid UTF-8 and missing or extra checkpoint state words are rejected. Omit unused optional fields. Preserve the previous verified checkpoint when a resume fails.
+
+
 Pure-Go (Go 1.26.4, module `bank`, stdlib + `bank/contracts/generated/go`) deterministic synthetic command generator implementing ticket **F4** per [SIMULATION.md](../../SIMULATION.md), [SCALE.md](../../SCALE.md), [API.md](../../API.md), [TICKETS.md](../../TICKETS.md), and [EGYPT.md](../../EGYPT.md).
 
 All generated identities, accounts, amounts, and scenarios are **synthetic EGP only** (integer piastres strings). No external payment networks or real customer data are used, and passing simulation tests do not imply banking or regulatory authority.

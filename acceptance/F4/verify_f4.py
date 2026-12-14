@@ -447,6 +447,20 @@ def main() -> int:
             "-checkpoint", str(tampered_cp_path),
         ], expect_ok=False)
 
+        original = (evidence_dir / "checkpoint-ord3.json").read_text(encoding="utf-8")
+        extra_word = json.loads(original)
+        next(iter(extra_word["rngStates"].values()))["s"].append(0)
+        for variant in (original.replace('"ordinal"', '"Ordinal"', 1),
+                        '{"ordinal":1,' + original[1:],
+                        json.dumps(extra_word)):
+            if variant == original:
+                raise AssertionError("checkpoint mutation did not apply")
+            tampered_cp_path.write_text(variant, encoding="utf-8")
+            run_cli(bin_path, [
+                "resume", "-manifest", str(MANIFEST_PATH), "-opening", str(OPENING_PATH),
+                "-checkpoint", str(tampered_cp_path),
+            ], expect_ok=False)
+
         diff_seed_m = copy.deepcopy(base_manifest)
         diff_seed_m["seed"] = 99
         ds_path, do_path = write_case_files(tmp_dir, "diff-seed", diff_seed_m, opening_raw)
@@ -459,6 +473,7 @@ def main() -> int:
             "testedOrdinals": [1, 3, 4, 6],
             "multiHop": "0->2->5->7",
             "tamperedCheckpointRejected": True,
+            "ambiguousCheckpointRejections": 3,
             "mismatchedSeedCheckpointRejected": True,
             "streamDigest": raw_sha,
         })
@@ -537,6 +552,13 @@ def main() -> int:
         add_manifest_case("policy-unknown-mode", lambda m: m.update({"mode": "live"}))
         add_manifest_case("policy-invalid-date", lambda m: m.update({"startDate": "2026-02-29"}))
         add_manifest_case("policy-unknown-field", lambda m: m.update({"extraUnknownField": 123}))
+
+        add_manifest_case("seed-case-alias", lambda m: m.update(Seed=73))
+        add_manifest_case("actor-case-alias", lambda m: m["actors"].update(Tellers=2))
+        add_manifest_case("actor-null", lambda m: m["actors"].update(customers=None))
+        for name, prefix in [("duplicate", b'"piastres":"1",'), ("case-alias", b'"Piastres":"500000",')]:
+            raw = opening_raw.replace(b'{', b'{' + prefix, 1)
+            adversarial_cases.append(("opening-" + name, dict(base_manifest, openingSha256=sha256_bytes(raw)), raw))
 
         for case_name, m_obj, o_raw in adversarial_cases:
             cm_path, co_path = write_case_files(tmp_dir, case_name, m_obj, o_raw)
