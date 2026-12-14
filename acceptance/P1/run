@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+javac -version
+go version
+
+echo "P1 candidate · ORG-1 · EG07 EG09 EG10 · Settlement assurance review pending"
+sha256sum db/payments/rails/*.sql db/controls/cases/*.sql
+
+# 1. Independent Go peer ledger unit & adversarial checks
+go vet ./peers/...
+go test -v -count=1 -race ./peers/... | tee "$EVIDENCE/peers-test.log"
+
+# 2. Isolated PostgreSQL stack with all migrations (001..052)
+source deploy/local/test-db
+export BANK_P1_STATE="$PWD/$EVIDENCE/p1-state.properties"
+
+# 3. Pre-restart P1 acceptance suites (CD01, CS02, PY02, PY03, SV01, EG07/EG09/EG10)
+./gradlew test \
+    --tests 'bank.payments.rails.CardAndAtmAcceptanceTest' \
+    --tests 'bank.payments.rails.PeerRailsAndScheduleAcceptanceTest' \
+    --tests 'bank.payments.cases.ComplaintsAndRecoveryAcceptanceTest' \
+    --rerun-tasks
+python3 acceptance/junit_evidence.py before \
+    bank.payments.rails.CardAndAtmAcceptanceTest \
+    bank.payments.rails.PeerRailsAndScheduleAcceptanceTest \
+    bank.payments.cases.ComplaintsAndRecoveryAcceptanceTest
+
+# 4. Restart PostgreSQL and verify delayed message replays produce single economic effect & single complaint reference
+bank_stack restart
+BANK_P1_REPLAY=yes ./gradlew test \
+    --tests 'bank.payments.cases.ComplaintsAndRecoveryAcceptanceTest.delayedMessagesSurvivePostgresRestartWithSingleEffectAndSingleComplaintReference' \
+    --rerun-tasks
+python3 acceptance/junit_evidence.py after \
+    bank.payments.cases.ComplaintsAndRecoveryAcceptanceTest
+
+test -s "$EVIDENCE/p1-report.json"
+find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE/build.sha256"
+echo 'Verified P1 cards, ATM, peer clearing/late confirmation, reconciliation, scheduled bills, EG10 complaints and restart replay'
