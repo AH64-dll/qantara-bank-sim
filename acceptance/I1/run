@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+# shellcheck source=deploy/local/test-db
+source deploy/local/test-db
+echo "I1 controls: EG02 EG03 EG04 EG05 EG06 EG08 EG11 · policy ORG-1 · owner Treasury, risk and finance · reviewer Independent assurance"
+sha256sum acceptance/fixtures/crisis.json db/controls/risk/*.sql db/reporting/*.sql
+
+state_file=$(mktemp)
+cleanup_i1() {
+    rm -f "$state_file"
+    cleanup_db
+}
+trap cleanup_i1 EXIT
+
+echo "Phase 1: I1 treasury, risk, governance, crisis fixture, and financial reporting suite ($BANK_WORKSPACE)"
+BANK_I1_PHASE=prepare BANK_I1_STATE="$state_file" \
+    ./gradlew test --tests 'bank.i1.*' --rerun-tasks
+python3 acceptance/junit_evidence.py before \
+    bank.i1.CrisisAndInsolvencyAcceptanceTest \
+    bank.i1.TreasuryRiskAndGovernanceAcceptanceTest \
+    bank.i1.ReportingAndQuarterYearCloseRestartTest
+
+echo "Phase 2: Restarting isolated PostgreSQL stack to verify crash-and-resume quarter and year close idempotency"
+bank_stack restart
+
+BANK_I1_PHASE=verify BANK_I1_STATE="$state_file" \
+    ./gradlew test --tests 'bank.i1.ReportingAndQuarterYearCloseRestartTest' --rerun-tasks
+python3 acceptance/junit_evidence.py after \
+    bank.i1.ReportingAndQuarterYearCloseRestartTest
+python3 acceptance/I1/check_close.py "$EVIDENCE/report.json"
+
+echo "I1 institutional treasury, risk, governance, crisis, and reporting acceptance passed."
