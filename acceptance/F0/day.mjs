@@ -108,6 +108,53 @@ for (const [name, sample] of Object.entries(samples)) {
   }
 }
 console.log(`Bank day v1.1 passed: unchanged v1.0, 10 operations, ${extra.size} examples, ${rejected} invalid inputs, signature tamper checks`);
-// The private key remains in this process. Other runtimes receive the public proof only.
-writeFileSync("build/signed-close.json", JSON.stringify(samples.CloseSnapshot));
-writeFileSync("build/close-public.der", publicKey.export({format:"der",type:"spki"}));
+// Trusted headers and active books come from the verifier's fixture, separately
+// from the untrusted wire document. Only publish the disposable public key.
+const {totals: ignored, ...header} = unsigned;
+const conventional = {header, books:["CONV"]};
+const dual = {header, books:["CONV","ISL"]};
+const wide = "18446744073709551616";
+const islamic = {...totals, book:"ISL", grossDebitsPiastres:wide, grossCreditsPiastres:wide};
+const signed = (changes, key = privateKey) => {
+  const body = {...unsigned,...changes};
+  return {...body,signature:sign(null,bytes(body),key).toString("base64url")};
+};
+const proofs = [];
+const add = (name, context, data, valid = false) => proofs.push({name,context,data,valid});
+const originalProof = samples.CloseSnapshot;
+add("payroll",conventional,originalProof,true);
+add("dual-wide",dual,signed({totals:[totals,islamic]}),true);
+add("islamic-only",{header,books:["ISL"]},signed({totals:[islamic]}),true);
+add("zero-day",conventional,signed({totals:[{...totals,grossDebitsPiastres:"0",grossCreditsPiastres:"0"}]}),true);
+for (const [field,value] of Object.entries({
+  simulationId:"run-8", periodId:"p2", revision:2, policy:"ORG-2", keyId:"other-key",
+  signerId:"other-signer", cutoff:"2026-03-01T18:00:00Z", businessDate:"2026-03-02", sourceDigest:"b".repeat(64)
+})) add("signed-wrong-"+field,conventional,signed({[field]:value}));
+add("missing-book",dual,originalProof);
+add("extra-book",conventional,signed({totals:[totals,islamic]}));
+add("duplicate-book",dual,signed({totals:[totals,totals]}));
+add("wrong-order",dual,signed({totals:[islamic,totals]}));
+add("offsetting-imbalances",dual,signed({totals:[
+  {...totals,grossCreditsPiastres:"1850001"},{...islamic,grossCreditsPiastres:"18446744073709551615"}
+]}));
+for (const value of ["01","-1","1.0","١","1\n",1,null]) {
+  add("amount-"+JSON.stringify(value),conventional,signed({totals:[
+    {...totals,grossDebitsPiastres:value,grossCreditsPiastres:value}
+  ]}));
+}
+add("currency",conventional,signed({totals:[{...totals,currency:"USD"}]}));
+add("foreign-key",conventional,signed({},generateKeyPairSync("ed25519").privateKey));
+add("altered-balanced",conventional,{...originalProof,totals:[
+  {...totals,grossDebitsPiastres:"1",grossCreditsPiastres:"1"}
+]});
+add("unsigned-extra",conventional,{...originalProof,extra:"untrusted"});
+add("unsigned-nested",conventional,{...originalProof,totals:[{...totals,extra:"untrusted"}]});
+const sig = originalProof.signature;
+add("padded",conventional,{...originalProof,signature:sig+"=="});
+// A 64-byte signature leaves four unused bits in the final sextet.
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const alias = sig.slice(0,-1)+alphabet[alphabet.indexOf(sig.at(-1))+1];
+assert.deepEqual(Buffer.from(alias,"base64url"),signature);
+add("noncanonical-pad-bits",conventional,{...originalProof,signature:alias});
+writeFileSync("build/close-vectors.json",JSON.stringify(proofs));
+writeFileSync("build/close-public.der",publicKey.export({format:"der",type:"spki"}));

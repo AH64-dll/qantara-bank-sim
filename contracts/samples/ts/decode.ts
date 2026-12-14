@@ -1,3 +1,5 @@
+import { verifyClose, type CloseContext } from "./snapshot.js";
+import type { CloseSnapshot } from "../../generated/ts/index.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
@@ -37,3 +39,11 @@ function decode({ kind, data }: Vector) {
 }
 const vectors: Vector[] = read("build/vectors.json");
 writeFileSync("build/ts.json", JSON.stringify(vectors.map(decode)));
+
+const close = validator<CloseSnapshot>("CloseSnapshot");
+const key = await crypto.subtle.importKey("spki", readFileSync("build/close-public.der"),
+  "Ed25519", false, ["verify"]);
+const cases: {data: unknown; context: CloseContext}[] = read("build/close-vectors.json");
+const decisions = await Promise.all(cases.map(({data, context}) =>
+  close(data) && verifyClose(data, context, key)));
+writeFileSync("build/close-ts.json", JSON.stringify(decisions));

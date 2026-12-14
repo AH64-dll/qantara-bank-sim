@@ -16,7 +16,10 @@ def require(condition, message):
 
 base = {name: read(examples / f"{name}.json") for name in ("payroll", "response", "event")}
 documented = re.findall(r"```json\n(.+?)\n```", Path("API.md").read_text(), re.S)
-require(list(base.values()) == [json.loads(i) for i in documented], "API examples drifted")
+shortage = read("acceptance/fixtures/payroll.json")["cashCountShortageAtBranchB"]
+cash_count = dict(businessDate=base["event"]["businessDate"], attempt=1,
+                  countedPiastres=shortage["countedCashBPiastres"])
+require([*base.values(), cash_count] == [json.loads(i) for i in documented], "API examples drifted")
 require(base["payroll"]["items"][0]["amount"]["piastres"] == "300000", "payroll amount")
 manifest = read(examples / "manifest.json")
 opening = examples / "opening.json"
@@ -78,7 +81,16 @@ elif sys.argv[1:] == ["compare"]:
     import os
     report = {"fixture":manifest["scenario"], "policy":manifest["policy"], "expectedPerLanguage":len(tests),
               "valid":sum(int(t[3]) for t in tests), "results":{}, "skippedChecks":[]}
+    proofs = read("build/close-vectors.json")
+    require(len(proofs) == 32 and len({p["name"] for p in proofs}) == len(proofs)
+            and sum(p["valid"] for p in proofs) == 4, "missing snapshot proofs")
+    report["snapshotCases"] = {p["name"]: {"expected": p["valid"]} for p in proofs}
     for client in ("java", "go", "ts"):
+        decisions = read(f"build/close-{client}.json")
+        for case, decision in zip(proofs, decisions, strict=True):
+            require(decision is case["valid"], f"{client} snapshot mismatch {case['name']}")
+            report["snapshotCases"][case["name"]][client] = decision
+        print(f"{client} matched {len(decisions)} signed close cases")
         results = read(f"build/{client}.json")
         for (name, _, data, valid), actual in zip(tests, results, strict=True):
             expected = data if valid else None
