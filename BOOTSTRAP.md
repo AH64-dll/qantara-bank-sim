@@ -42,3 +42,7 @@ EG01 and EG07 refer to the [control register](EGYPT.md). F0 and F1 use API v1, O
 Run `acceptance/verify-export F0` or `acceptance/verify-export F1` to verify a clean archive of the current local commit even while unrelated work is in progress. The runner copies evidence back to the original checkout. It excludes all uncommitted changes. Local restore accepts only an unchanged workspace, imports into a separate staging database and checks the migration chain there. On promotion, PostgreSQL retains the prior empty database as `bank_before_restore` until that project is destroyed.
 
 Disposable F1, F2 and F3 fixtures use the migrations through 009, 019 and 029 respectively. This retains the predecessor fixtures that predate account and instruction foreign keys. Regular local creation and D1 integration use the full migration chain. Backups without the initial registry migration are refused.
+
+## Institutional finance
+
+Migrations 070–073 introduce treasury and risk controls, financial statements and close checkpoints. Use `./acceptance/verify-export I1` to run a committed revision against a disposable stack. Inspect both JUnit summaries and `report.json` in the resulting evidence directory. Repeat the independent arithmetic checks with `python3 acceptance/I1/check_close.py path/to/report.json`. The suite compares interrupted and continuous runs for June 30 and December 31. Quarter close keeps income open. Year close transfers income into retained earnings. Each retry must use the initial cutoff and retained earnings branch.
