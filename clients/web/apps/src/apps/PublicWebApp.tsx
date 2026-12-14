@@ -54,7 +54,7 @@ export function PublicWebApp() {
             <h3>{t("w01.islCard")}</h3>
             <p>{t("w01.islTerms")}</p>
             <div>
-              <Money piastres="1000000" /> + <Money piastres="100000" /> (<Bidi mono>MURABAHA-10</Bidi>)
+              <Money piastres="1000000" /> + <Money piastres="100000" /> <Bidi mono>(MURABAHA-10)</Bidi>
             </div>
           </article>
         </div>
@@ -130,7 +130,7 @@ export function PublicWebApp() {
               onClick={() => void signInAs("emp-01")}
               data-testid="w02-auth-resume-btn"
             >
-              {t("s01.signInBtn")} (<Bidi mono>emp-01</Bidi>)
+              {t("s01.signInBtn")} <Bidi mono>(emp-01)</Bidi>
             </button>
           )}
           <button

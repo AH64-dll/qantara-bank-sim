@@ -135,7 +135,7 @@ export function CorporateBankingApp() {
         <section className="card" aria-labelledby="corp-acct-heading" data-testid="corp-account-summary">
           <div className="card__header">
             <h2 id="corp-acct-heading" className="card__title">
-              {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} (<Bidi mono>{corpAcct.maskedId}</Bidi>)
+              {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} <Bidi mono>{`(${corpAcct.maskedId})`}</Bidi>
             </h2>
             <span style={{ fontSize: "0.8125rem" }}>
               {t("account.freshness")}: <Bidi mono>{corpAcct.asOfUtc}</Bidi>

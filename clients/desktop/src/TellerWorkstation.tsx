@@ -135,7 +135,7 @@ export function TellerWorkstation() {
           <div className="grid-3">
             <div className="metric-box metric-box--primary">
               <div className="metric-box__label">
-                {t("teller.tillBalance")} (<Bidi mono>{till.tillId}</Bidi>)
+                {t("teller.tillBalance")} <Bidi mono>{`(${till.tillId})`}</Bidi>
               </div>
               <div className="metric-box__value" data-testid="teller-till-balance">
                 <Money piastres={till.currentBalancePiastres} />

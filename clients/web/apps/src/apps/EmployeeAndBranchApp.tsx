@@ -150,13 +150,13 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             <div className="grid-2 no-print">
               <div className="field">
                 <label className="field__label" htmlFor="b01-w1">
-                  #1 (<Bidi mono>BRANCH-B</Bidi>)
+                  #1 <Bidi mono>(BRANCH-B)</Bidi>
                 </label>
                 <input id="b01-w1" className="field__input" value={witness1} onChange={(e) => setWitness1(e.target.value)} data-testid="b01-w1-input" />
               </div>
               <div className="field">
                 <label className="field__label" htmlFor="b01-w2">
-                  #2 (<Bidi mono>BRANCH-B</Bidi>)
+                  #2 <Bidi mono>(BRANCH-B)</Bidi>
                 </label>
                 <input id="b01-w2" className="field__input" value={witness2} onChange={(e) => setWitness2(e.target.value)} data-testid="b01-w2-input" />
               </div>
