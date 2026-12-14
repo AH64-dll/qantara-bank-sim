@@ -10,7 +10,7 @@ Each decision covers only the indicated revision, ticket scope and synthetic ORG
 | F3 · EG03 EG05 EG07 EG09 | `cf79fa4` | `20261214T022334Z-759296` | Audit hold. Tests cover overlapping authorities, privileged roles, case denials, revoker audit, concurrent quorum and shared grant limits across books. Independent review of migration 023 and daily limits remains open. |
 | F4 · EG02 EG08 | `6177ed3` | `20261213T173644Z-170949` | Accepted after independent finance reproduction. Eight groups passed with 43 invalid cases rejected. Restarted streams matched uninterrupted runs. The offline planner materializes the full plan. Live execution and scale remain open. |
 | F5 · EG01 EG10 | `eba8ff3` | `20261213T223457Z-556384` | Accepted after independent recheck. All five English and Arabic PDF pages carry the simulation label. PDF extraction now fails closed. Both terminal decisions lock editing, disconnect and revision controls. Eleven unit tests and twelve Chromium checks passed. Human language and assistive technology reviews remain open. |
-| D1 · EG04 EG07 EG09 | `cf79fa4` | `20261214T022334Z-759298` | Accounting hold pending independent recheck and F2 and F3 acceptance. Tests cover hold ownership, stable capture IDs, closure races, recipient privacy and exhausted-limit replay across Cairo midnight. Product review migration 040 was independently accepted at 8b3e45b. Migration 041 needs review. |
+| D1 · EG04 EG06 EG07 EG09 | `e1bc313` | `20261214T024122Z-796398` | Accounting hold pending independent recheck and F2 and F3 acceptance. Tests cover hold ownership, stable capture IDs, closure races, recipient privacy and exhausted-limit replay across Cairo midnight. Product review migration 040 was independently accepted at 8b3e45b. Migrations 041 and 042 need review. |
 
 D1 depends on F2 and F3 approval. No downstream ticket inherits acceptance from a component test. All amounts, identities, adapters and policy controls are for simulation. Legal review, public deployment and real banking activity are outside these decisions.
 
@@ -32,3 +32,14 @@ Each suite below exited successfully on a separate clean archive of `4dfc181`. T
 Clean exports of F2, F3 and D1 passed 27, 19 and 17 cases respectively before restart, plus one recovery test each. All six JUnit reports contained zero skips and the same compiled core SHA-256 `6cedce1c19ae8dd11e9e0ea19ee9d7db0b8f672c4775d46f07ebcf434b910518`. The runner now rejects binary changes between phases. D1 produced one approval posting after restart and all eight closing amounts matched the independent payroll fixture.
 
 The independent rechecks for these three tickets were interrupted by provider quota limits. The [D2 handoff](../D2.md) records the next acceptance sequence. Its web journeys remain unexecuted.
+
+## Bank day contract extension and count boundary
+
+| Ticket | Revision | Clean archive run | Result |
+| --- | --- | --- | --- |
+| F0 extension | `212909e` | `20261214T023925Z-781641` | Both builds matched. The legacy v1 projection and 191 vectors per language passed. Ten additional routes, 14 examples, 89 rejection checks and ephemeral Ed25519 interoperability passed. Independent platform review of the additions remains open. |
+| F4 regression | `e1bc313` | `20261214T024131Z-797622` | Both streams reproduced the previously accepted digest. |
+| F5 regression | `e1bc313` | `20261214T024131Z-797621` | All twelve Chromium checks passed on the shared components. |
+| D1 extension | `e1bc313` | `20261214T024122Z-796398` | Seventeen cases before restart and one after passed. A stale repeatable-read closer received SQLSTATE 40001. An unresolved shortage prevented rollover. An independent review allowed rollover, preserved the original retry and rejected a new late count. |
+
+The snapshot proof exercises the wire format using a temporary test key. The deployed signer, HTTP handlers and integrated browser flows still require implementation and independent review.
