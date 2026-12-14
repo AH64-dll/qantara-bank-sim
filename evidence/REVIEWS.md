@@ -66,3 +66,9 @@ Clean exports of `0fc6ea4` on PostgreSQL 17.7, JDK 21.0.12+8 and 12 logical proc
 | `20261214T025920Z-854800` | 16 | Shared | 1600 | 160 | 677 | 21.21 / 39.90 / 85.58 |
 
 Both books matched expected funding and gross totals. Every acknowledged journal mapping survived restart, with no position drift. Shared sources showed longer waits in these samples. Finance recheck and full R1 qualification remain open.
+
+## F4 validation changes · EG02 EG08
+
+Clean export `c4d37dd` at `evidence/F4/20261214T030013Z-858698` passed all eight groups. Regression probes had previously demonstrated that one configured ceiling could silently disable another or be ignored. Engine ceilings now apply independently, including direct library use.
+
+Clean export `94f4e6a` at `evidence/F4/20261214T030136Z-862005` passed format, vet, race tests, eight acceptance groups and 48 invalid manifest or opening cases. The recovery group also rejected a case alias, duplicate ordinal and surplus random state word. Both generated payroll streams retain SHA-256 `3097c8cd50d965d7239fe418346d7fcda3922a7e6c0d9930668573fd627af064`. Independent review of the stricter input rules remains open.
