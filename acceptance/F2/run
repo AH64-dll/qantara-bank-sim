@@ -17,14 +17,15 @@ trap cleanup_f2 EXIT
 echo "Phase 1: F2 accounting acceptance suite against fresh migrated PostgreSQL ($BANK_WORKSPACE)"
 BANK_RECOVERY_PHASE=prepare BANK_RECOVERY_STATE="$recovery_state" \
     ./gradlew test --tests 'bank.accounting.*' --rerun-tasks
-python3 acceptance/junit_evidence.py before bank.accounting.PeriodSnapshotTest bank.accounting.ChartAndSchemaAcceptanceTest bank.accounting.CloseIntegrityTest bank.accounting.ConcurrencyHoldsAndCloseAcceptanceTest bank.accounting.EffectIntegrityTest bank.accounting.PairIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest bank.accounting.RestartRecoveryAcceptanceTest
+python3 acceptance/junit_evidence.py before bank.accounting.LedgerLoadTest bank.accounting.PeriodSnapshotTest bank.accounting.ChartAndSchemaAcceptanceTest bank.accounting.CloseIntegrityTest bank.accounting.ConcurrencyHoldsAndCloseAcceptanceTest bank.accounting.EffectIntegrityTest bank.accounting.PairIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest bank.accounting.RestartRecoveryAcceptanceTest
 
+python3 acceptance/F2/check_load.py "$EVIDENCE/ledger-load.json"
 echo "Phase 2: Restarting local database stack and verifying post-restart idempotent effect replay"
 bank_stack restart
 
 BANK_RECOVERY_PHASE=verify BANK_RECOVERY_STATE="$recovery_state" \
-    ./gradlew test --tests 'bank.accounting.RestartRecoveryAcceptanceTest' --rerun-tasks
-python3 acceptance/junit_evidence.py after bank.accounting.RestartRecoveryAcceptanceTest
+    ./gradlew test --tests 'bank.accounting.RestartRecoveryAcceptanceTest' --tests 'bank.accounting.LedgerLoadTest' --rerun-tasks
+python3 acceptance/junit_evidence.py after bank.accounting.RestartRecoveryAcceptanceTest bank.accounting.LedgerLoadTest
 test -s "$EVIDENCE/report.json"
 
 echo "F2 accounting acceptance passed (migrations, chart, payroll, races, holds, close/rebuild, restart recovery)"

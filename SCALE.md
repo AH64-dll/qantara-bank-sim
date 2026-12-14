@@ -1,6 +1,14 @@
 # Configurable scale and simulation tests
 
-Configurable scale and testing are release requirements. All numbers below are proposed engineering targets for a fictional institution. No capacity has been measured. Freeze the target profile and thresholds before a qualifying run.
+Configurable scale and testing are release requirements. All numbers below are proposed engineering targets for a fictional institution. Full application capacity remains unmeasured. Freeze the target profile and thresholds before a qualifying run.
+
+## Ledger concurrency regression
+
+Run `./verify F2` with the default ten concurrent JDBC writers and twenty transfers per writer. For a larger local run use `BANK_F2_WRITERS=16 BANK_F2_TRANSFERS=100 ./verify F2`. Use an even writer count from 2 to 32 and 1 to 1,000 transfers per writer. Each run uses two isolated scenarios, independent sources first and one shared source per book second. Both split writers evenly across conventional and Islamic books, fully fund the sources, then move 100 piastres per J02 transfer to a recipient unique to each writer. Every tenth transfer per writer is replayed once.
+
+The gross turnover per side in each book must equal twice its funding. The test checks every account sequence and balance, reconstructs positions, seals both books and compares the acknowledged effect-to-journal mapping with PostgreSQL before and after restart. Inspect `ledger-load.json`, `ledger-host.json` and `run.log` under the F2 evidence directory. Recalculate with `python3 acceptance/F2/check_load.py path/to/ledger-load.json`.
+
+Throughput counts new transfers from the start barrier through the last commit including time spent on retries. Nearest-rank percentiles measure first posting calls through commit. Setup, sealing and restart are outside the interval. This short closed-loop regression excludes application authentication, networking beyond JDBC, human activity and scheduled arrivals. Cache warming and scenario order can affect timings. Use the capacity protocol below for release decisions.
 
 ## Workload profiles
 
