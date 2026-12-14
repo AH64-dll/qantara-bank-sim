@@ -20,6 +20,7 @@ cleanup_day() {
 trap cleanup_day EXIT
 go build -trimpath -o "$scratch/worker" ./acceptance/I2
 go build -trimpath -o "$scratch/bankctl" ./simulation/runtime/cmd/bankctl
+go build -trimpath -o "$scratch/bankworker" ./simulation/runtime/cmd/bankworker
 python3 deploy/integration/provision-d2.py --issuer "$BANK_ISSUER" --env-file ".local/$BANK_WORKSPACE/private.env" --run-prefix i2 --out-file "$scratch/users.json"
 java -cp "$cp_java" bank.bootstrap.DaySeeder seed "$scratch/users.json" "$scratch/seed.json"
 acceptance/I2/control-identity "$scratch"
@@ -33,7 +34,8 @@ stop_day_server "$scratch" TERM
 bank_stack restart
 export BANK_HTTP_PORT=0
 start_day_server "$scratch" "$cp_java" "" false
-"$scratch/worker" "$scratch" recover >"$scratch/status.json"
+python3 acceptance/I2/recover_day.py "$scratch"
+"$scratch/worker" "$scratch" inspect >"$scratch/status.json"
 bank_stack sql < acceptance/I2/day.sql > "$scratch/ledger.json"
 python3 acceptance/I2/report_day.py "$scratch" "$EVIDENCE/report.json"
 python3 acceptance/I2/check_day.py "$EVIDENCE/report.json" acceptance/fixtures/payroll.json
