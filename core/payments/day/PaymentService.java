@@ -918,7 +918,7 @@ public final class PaymentService {
                     List<PayrollItemRow> items = repo.listPayrollItems(tx, ctx.runId(), curRev.id());
                     verifyPayrollManifestTotal(items, curRev.totalPiastres(), ctx.correlationId());
 
-                    Instant dailyWindowStart = PaymentAuthorization.cairoBusinessDayStart(period.businessDate());
+                    Instant dailyWindowStart = PaymentAuthorization.cairoBusinessDayStart(ctx.asOf().atZone(PaymentAuthorization.CAIRO_ZONE).toLocalDate());
                     ApprovalOutcome outcome = accessService.recordApproval(tx, new ApprovalCommand(
                             ctx.runId(), ctx.actorId(), inst.id(), curRev.id(),
                             requestedRevision, inst.currentRevision(), makerPersonId,
@@ -1311,7 +1311,7 @@ public final class PaymentService {
                     UUID makerPersonId = auth.resolveActorPersonId(
                             tx, ctx.runId(), inst.makerActorId(), ctx.correlationId());
 
-                    Instant dailyWindowStart = PaymentAuthorization.cairoBusinessDayStart(period.businessDate());
+                    Instant dailyWindowStart = PaymentAuthorization.cairoBusinessDayStart(ctx.asOf().atZone(PaymentAuthorization.CAIRO_ZONE).toLocalDate());
                     ApprovalOutcome outcome = accessService.recordApproval(tx, new ApprovalCommand(
                             ctx.runId(), ctx.actorId(), inst.id(), curRev.id(),
                             requestedRevision, inst.currentRevision(), makerPersonId,
@@ -1860,7 +1860,7 @@ public final class PaymentService {
                     int priorCaptureCount = countHoldCaptures(tx, ctx.runId(), inst.id());
                     String effect = req.captureId() != null
                             ? "capture:id:" + req.holdId() + ":" + req.captureId()
-                            : "capture:" + req.holdId() + ":" + ctx.requestKey();
+                            : "capture:full:" + req.holdId();
                     UUID pairId = null;
                     List<PostingLine> lines;
                     String rule;

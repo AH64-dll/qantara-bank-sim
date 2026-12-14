@@ -49,13 +49,13 @@ All grants use `policy = "ORG-1"` (or `ctx.policy()`). `AccessPolicy.grantMatche
 | `decideReversal` | `APPROVE_REVERSAL` | `PAYMENT_OPERATIONS` | `ACCOUNT` (or `BRANCH`) | primary book | `rev.total` | Strict maker != checker across logins; writes `organization.approval(role_grant=...)`; posts `JournalKind.REVERSAL` (incl. cash lock / full retirement of the original open `reciprocal_pair`) |
 | `cancelInstruction` | `CANCEL_INSTRUCTION` | `CORPORATE_PAYMENTS` / `PAYMENT_OPERATIONS` / `BRANCH_CASH_OPERATIONS` | `ACCOUNT` (or `BRANCH`) | primary book | — | Allowed only in `DRAFT` or `PENDING_APPROVAL` at current revision |
 | `placeHold` | `PLACE_HOLD` | `PAYMENT_OPERATIONS` | `ACCOUNT` (`accountId`) | account book | `amount` | Wraps `HoldService.placeHold`; `expiresAt > ctx.asOf()` |
-| `captureHold` | `CAPTURE_HOLD` | `PAYMENT_OPERATIONS` | `ACCOUNT` (`debitAccountId`) | debit book | `captureAmount` | Wraps `HoldService.captureHold`; same-book J02 or cross-book J03; fresh-key repeat rejected (`HOLD_NOT_ACTIVE`) |
+| `captureHold` | `CAPTURE_HOLD` | `PAYMENT_OPERATIONS` | `ACCOUNT` (`debitAccountId`) | debit book | `captureAmount` | Wraps `HoldService.captureHold`; same-book J02 or cross-book J03; partial captures require a stable `captureId` |
 | `releaseHold` | `RELEASE_HOLD` | `PAYMENT_OPERATIONS` | `ACCOUNT` (`accountId`) | account book | `releaseAmount` | Wraps `HoldService.releaseHold` |
-| `getInstruction`, `getInstructionDetail`, `listInstructionOutboxEvents` | `VIEW_INSTRUCTION` | `PAYMENT_READ` (`EXCEPTIONAL_DISCLOSURE` if closed) | `ACCOUNT` (or `BRANCH`) | account book | — | EG07: customer recipients see only `POSTED`/`PARTIAL` incoming payments and only their own payroll item |
+| `getInstruction`, `getInstructionDetail`, `listInstructionOutboxEvents` | `VIEW_INSTRUCTION` | `PAYMENT_READ` (`EXCEPTIONAL_DISCLOSURE` if closed) | `ACCOUNT` (or `BRANCH`) | account book | — | EG07: customer recipients see only `POSTED`/`PARTIAL` incoming payments and only their own posted payroll items and subtotal. Recipient access excludes transition history and raw outbox events |
 | `getAccountPosition`, `getAccountEntries` | `VIEW_ACCOUNT` | `ACCOUNT_READ` (`EXCEPTIONAL_DISCLOSURE` if closed) | `ACCOUNT` (`accountId`) | account book | — | EG07: closed account denied without `EXCEPTIONAL_DISCLOSURE` grant; statement uses fixed `upperBound` cursor |
 
 ### Daily Cap Windowing
-- Mandate daily caps (`AccessService.recordApproval`) and role-grant daily caps (`PaymentAuthorization.reserveRoleGrantDailyCapIfPresent`) both key `controls.limit_bucket.window_start` to `period.businessDate().atStartOfDay(ZoneId.of("Africa/Cairo")).toInstant()`.
+- Mandate daily caps (`AccessService.recordApproval`) and role-grant daily caps (`PaymentAuthorization.reserveRoleGrantDailyCapIfPresent`) both key `controls.limit_bucket.window_start` to `ctx.asOf().atZone(cairo).toLocalDate().atStartOfDay(cairo).toInstant()`.
 - For role grants with `daily_cap` (or inherited from a parent delegation), capacity is reserved under `FOR UPDATE` in `controls.limit_bucket` using `scope = "GRANT:" + personId + ":" + grantBook` (use `ALL` for grants spanning both books), `rule = "GRANT_DAILY_CAP:" + action`.
 
 ## 4. Minimal QA Setup & Usage Example
@@ -111,4 +111,11 @@ payments.withdrawCash(
   - Same `requestKey` + different payload -> `409 KEY_REUSED`
   - Fresh `requestKey` + same `(initiating_party, kind, clientInstructionId)` + same payload -> existing instruction (no duplicate effect)
   - Fresh `requestKey` + same `(initiating_party, kind, clientInstructionId)` + different payload -> `409 INTENT_CONFLICT`
-  - Stale revision -> `409 STALE_REVISION`; Self-approval -> `403 SELF_APPROVAL`; Insufficient till cash -> `422 INSUFFICIENT_CASH`; Repeated capture under fresh key -> `409 HOLD_NOT_ACTIVE`.
+  - Stale revision -> `409 STALE_REVISION`; Self-approval -> `403 SELF_APPROVAL`; Insufficient till cash -> `422 INSUFFICIENT_CASH`; Repeated full capture without a capture ID under a fresh key -> `409 HOLD_NOT_ACTIVE`.
+
+
+### Capture retries and recovery
+
+Use a unique `captureId` for each partial capture, including the last capture of a series. Keep that ID when retrying with a new request key. A matching request returns the original result. Changed terms under the same ID return `409 INTENT_CONFLICT`. Migration 041 stores each journal link in `payments.hold_capture`. A single full capture may omit the ID and uses the hold ID for effect identity.
+
+The server supplies the simulated instant. Daily capacity resets at Cairo midnight even while the ledger period remains open. Replays still require current authority and consume no further capacity. For runs created before shared grant budgets, finish the simulated day before upgrading. Existing per-book counters cannot identify which historical charges used a shared grant. Keep the original snapshot for recovery.

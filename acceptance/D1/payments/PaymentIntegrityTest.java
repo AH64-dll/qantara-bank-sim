@@ -561,6 +561,19 @@ final class PaymentIntegrityTest {
         assertEquals(PaymentErrorCode.DAILY_CAP_EXCEEDED, exceeded.code());
         assertEquals(80_000L, queryLimitBucketConsumed(ds, env.run(), pCapOp, "GRANT_DAILY_CAP:CAPTURE_HOLD"));
         assertEquals(0L, loadHold(ds, env.run(), h2.holdId()).captured());
+
+        // The ledger period is still open. A grant rolls over at Cairo midnight.
+        var midnight = java.time.Instant.parse("2026-03-01T22:00:00Z");
+        var finalCapture = new CaptureHoldRequest(h2.instructionId(), h2.holdId(), "employee-b",
+                new Money("EGP", "100000"), true, "midnight");
+        assertEquals(PaymentErrorCode.DAILY_CAP_EXCEEDED, assertThrows(PaymentException.class, () ->
+                env.payments().captureHold(PaymentContext.of(env.run(), capOpActor,
+                        midnight.minusSeconds(1), "last-second"), finalCapture)).code());
+        var posted = env.payments().captureHold(
+                PaymentContext.of(env.run(), capOpActor, midnight, "midnight-post"), finalCapture);
+        assertEquals(posted, env.payments().captureHold(
+                PaymentContext.of(env.run(), capOpActor, midnight.plusSeconds(1), "midnight-retry"), finalCapture));
+        assertEquals(180_000L, queryLimitBucketConsumed(ds, env.run(), pCapOp, "GRANT_DAILY_CAP:CAPTURE_HOLD"));
     }
 
     @Test
@@ -669,6 +682,15 @@ final class PaymentIntegrityTest {
         assertEquals("CAPTURED", fullRes.holdState());
         assertEquals(InstructionState.POSTED, fullRes.instructionState());
         assertNull(fullRes.captureId());
+        try (var conn = ds.getConnection();
+             var ps = conn.prepareStatement("SELECT effect FROM ledger.journal WHERE run=? AND id=?")) {
+            ps.setObject(1, env.run());
+            ps.setObject(2, fullRes.journalId());
+            try (var rows = ps.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals("capture:full:" + hFull.holdId(), rows.getString(1));
+            }
+        }
         assertEquals(fullRes.journalId(), instructionPostedJournal(ds, env.run(), hFull.instructionId()));
 
         // Same key replays cleanly; fresh key without captureId returns HOLD_NOT_ACTIVE.
