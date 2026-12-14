@@ -1,5 +1,7 @@
 package bank.products.common;
 
+import bank.access.AccessDecision;
+import bank.access.AccessDenialCode;
 import bank.access.AccessService;
 import bank.products.common.ProductModels.ProductContext;
 import java.nio.charset.StandardCharsets;
@@ -11,8 +13,12 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -160,35 +166,38 @@ public final class ExposureControlService {
 
     /**
      * Resolves direct AND indirect (multi-tier corporate ownership) related-party / insider links (EG04).
-     * Blocks restricted insider credit unless an explicit documented statutory exception resolution digest is supplied.
+     * Blocks restricted insider credit unless an explicit documented statutory exception resolution,
+     * governance case record, and independent approver (distinct from originator across all logins)
+     * are provided and authorized.
      */
-    public boolean checkRelatedPartyAndInsiderRestriction(
+    public Optional<UUID> checkRelatedPartyAndInsiderRestriction(
             Connection conn,
-            UUID runId,
+            ProductContext ctx,
             UUID obligorPersonId,
             UUID obligorCompanyId,
             LocalDate businessDate,
+            UUID originatorPersonId,
             boolean statutoryExceptionApproved,
-            String exceptionResolutionDigest,
-            UUID correlationId) throws SQLException {
+            UUID exceptionCaseId,
+            UUID exceptionApproverActorId,
+            String exceptionResolutionDigest) throws SQLException {
         Set<UUID> personsToCheck = new HashSet<>();
         if (obligorPersonId != null) {
             personsToCheck.add(obligorPersonId);
         }
         if (obligorCompanyId != null) {
-            // Walk organization.ownership recursively to resolve all direct and indirect natural-person beneficial owners.
+            // Cycle-safe recursive walk across organization.ownership using UNION deduplication.
             try (PreparedStatement ps = conn.prepareStatement("""
-                    WITH RECURSIVE chain(company_id, depth) AS (
-                        SELECT ?::uuid, 1
-                        UNION ALL
-                        SELECT o.parent, c.depth + 1
+                    WITH RECURSIVE chain(company_id) AS (
+                        SELECT ?::uuid
+                        UNION
+                        SELECT o.parent
                         FROM chain c
                         JOIN organization.ownership o
                           ON o.run = ? AND o.company = c.company_id
                          AND o.parent IS NOT NULL
                          AND o.effective <= ?
                          AND (o.until IS NULL OR o.until >= ?)
-                        WHERE c.depth < 32
                     )
                     SELECT DISTINCT o.owner
                     FROM chain c
@@ -200,10 +209,10 @@ public final class ExposureControlService {
                     """)) {
                 Date sqlDate = Date.valueOf(businessDate);
                 ps.setObject(1, obligorCompanyId);
-                ps.setObject(2, runId);
+                ps.setObject(2, ctx.runId());
                 ps.setDate(3, sqlDate);
                 ps.setDate(4, sqlDate);
-                ps.setObject(5, runId);
+                ps.setObject(5, ctx.runId());
                 ps.setDate(6, sqlDate);
                 ps.setDate(7, sqlDate);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -223,7 +232,7 @@ public final class ExposureControlService {
                     LIMIT 1
                     """)) {
                 Date sqlDate = Date.valueOf(businessDate);
-                ps.setObject(1, runId);
+                ps.setObject(1, ctx.runId());
                 ps.setObject(2, personId);
                 ps.setDate(3, sqlDate);
                 ps.setDate(4, sqlDate);
@@ -238,20 +247,54 @@ public final class ExposureControlService {
 
         if (isRestrictedInsider) {
             if (!statutoryExceptionApproved
+                    || exceptionCaseId == null
+                    || exceptionApproverActorId == null
                     || exceptionResolutionDigest == null
                     || !exceptionResolutionDigest.matches("^[a-f0-9]{64}$")) {
-                throw new ProductException(ProductErrorCode.RELATED_PARTY_BREACH, correlationId, "obligor",
-                        "Insider/related-party credit (including indirect ownership) is prohibited without documented statutory exception review (EG04)");
+                throw new ProductException(ProductErrorCode.RELATED_PARTY_BREACH, ctx.correlationId(), "obligor",
+                        "Insider/related-party credit (including indirect ownership) is prohibited without documented statutory exception case and independent approver (EG04)");
             }
-            return true;
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT 1 FROM controls.case_record WHERE run = ? AND id = ?
+                    """)) {
+                ps.setObject(1, ctx.runId());
+                ps.setObject(2, exceptionCaseId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new ProductException(ProductErrorCode.NOT_FOUND, ctx.correlationId(), "exceptionCaseId",
+                                "Insider statutory exception case_record not found in run");
+                    }
+                }
+            }
+            ProductContext approverCtx = new ProductContext(
+                    ctx.runId(), exceptionApproverActorId, ctx.correlationId(), ctx.policy(), ctx.asOf());
+            AccessDecision approverDecision = gov.requireGrant(
+                    conn, approverCtx,
+                    ProductGovernance.ACTION_APPROVE_INSIDER_EXCEPTION,
+                    ProductGovernance.PURPOSE_CREDIT_RISK,
+                    "CASE", exceptionCaseId, null, null, null);
+            if (approverDecision.personId() == null) {
+                throw new ProductException(ProductErrorCode.FORBIDDEN, ctx.correlationId(), "exceptionApproverActorId",
+                        "Statutory insider exception requires an active human approver");
+            }
+            if (originatorPersonId != null && originatorPersonId.equals(approverDecision.personId())) {
+                gov.accessService().audit().recordDenial(
+                        conn, ctx.runId(), approverDecision.actorId(), approverDecision.personId(), null,
+                        ProductGovernance.ACTION_APPROVE_INSIDER_EXCEPTION, "CASE", exceptionCaseId,
+                        ProductGovernance.PURPOSE_CREDIT_RISK, ctx.policy(), AccessDenialCode.SELF_APPROVAL,
+                        ctx.asOf(), ctx.correlationId(), Map.of("reason", "insider_exception_self_approval"));
+                throw new ProductException(ProductErrorCode.SELF_APPROVAL, ctx.correlationId(), "exceptionApproverActorId",
+                        "Statutory insider exception approver must be distinct from contract originator (EG04)");
+            }
+            return Optional.of(approverDecision.personId());
         }
-        return false;
+        return Optional.empty();
     }
 
     /**
      * Atomically reserves consolidated exposure capacity under group-limit lock (FOR UPDATE).
      * Concurrent approvals for related facilities serialize on controls.exposure_group_limit so
-     * aggregate exposure can never exceed the configured cap.
+     * aggregate exposure can never exceed the configured cap. Automatically expires past-due reservations.
      */
     public UUID reserveGroupExposure(
             Connection conn,
@@ -266,6 +309,10 @@ public final class ExposureControlService {
         if (amountPiastres <= 0) {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
                     "Exposure reservation amount must be positive");
+        }
+        if (!expiry.isAfter(ctx.asOf())) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "expiry",
+                    "Exposure reservation expiry must be after ctx.asOf()");
         }
 
         long cap;
@@ -283,6 +330,19 @@ public final class ExposureControlService {
                 }
                 cap = rs.getLong(1);
             }
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE controls.exposure_reservation
+                SET status = 'EXPIRED', version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                WHERE run = ? AND group_ref = ? AND status = 'ACTIVE' AND expiry <= ?
+                """)) {
+            ps.setObject(1, ctx.actorId());
+            ps.setObject(2, ctx.correlationId());
+            ps.setObject(3, ctx.runId());
+            ps.setObject(4, groupRef);
+            ps.setTimestamp(5, Timestamp.from(ctx.asOf()));
+            ps.executeUpdate();
         }
 
         long activeSum;
@@ -331,6 +391,15 @@ public final class ExposureControlService {
     public void releaseGroupExposure(Connection conn, ProductContext ctx, UUID groupRef, UUID contractId)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1 FROM controls.exposure_group_limit
+                WHERE run = ? AND group_ref = ?
+                FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, groupRef);
+            ps.executeQuery().close();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
                 UPDATE controls.exposure_reservation
                 SET status = 'RELEASED', version = version + 1, updated_at = now(), actor = ?, correlation = ?
                 WHERE run = ? AND group_ref = ? AND contract = ? AND status = 'ACTIVE'
@@ -341,6 +410,28 @@ public final class ExposureControlService {
             ps.setObject(4, groupRef);
             ps.setObject(5, contractId);
             ps.executeUpdate();
+        }
+    }
+
+    public void releaseAllGroupExposuresForContract(Connection conn, ProductContext ctx, UUID contractId)
+            throws SQLException {
+        List<UUID> groups = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT DISTINCT group_ref
+                FROM controls.exposure_reservation
+                WHERE run = ? AND contract = ? AND status = 'ACTIVE'
+                ORDER BY group_ref ASC
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, contractId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    groups.add(rs.getObject(1, UUID.class));
+                }
+            }
+        }
+        for (UUID groupRef : groups) {
+            releaseGroupExposure(conn, ctx, groupRef, contractId);
         }
     }
 }

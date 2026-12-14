@@ -1,6 +1,7 @@
 package bank.products.islamic;
 
 import bank.access.AccessService;
+import bank.access.ScopedPrincipal;
 import bank.accounting.AccountingException;
 import bank.accounting.Book;
 import bank.accounting.JournalKind;
@@ -77,11 +78,11 @@ public final class MurabahaService {
         Optional<AssetView> existing = findAssetByTag(conn, ctx.runId(), assetTag);
         if (existing.isPresent()) {
             AssetView a = existing.get();
-            if (a.costPiastres() == costPiastres && a.supplierRef().equals(supplierRef)) {
+            if (a.costPiastres() == costPiastres && a.supplierRef().equals(supplierRef) && a.branchId().equals(branchId)) {
                 return a;
             }
             throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "assetTag",
-                    "Asset tag already exists with different cost or supplier");
+                    "Asset tag already exists with different cost, supplier or branch");
         }
 
         UUID assetId = UUID.nameUUIDFromBytes(("is01-asset:" + ctx.runId() + ":" + assetTag).getBytes(StandardCharsets.UTF_8));
@@ -92,17 +93,18 @@ public final class MurabahaService {
         // Insert asset first so J08 acquisition journal can reference it (and store acquisition_journal afterward).
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.asset
-                    (run, id, tag, book, cost, eligible_value, status, supplier_ref, actor, correlation)
-                VALUES (?, ?, ?, 'ISL', ?, ?, 'ACQUIRED', ?, ?, ?)
+                    (run, id, tag, book, branch, cost, eligible_value, status, supplier_ref, actor, correlation)
+                VALUES (?, ?, ?, 'ISL', ?, ?, ?, 'ACQUIRED', ?, ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, assetId);
             ps.setString(3, assetTag);
-            ps.setLong(4, costPiastres);
+            ps.setObject(4, branchId);
             ps.setLong(5, costPiastres);
-            ps.setString(6, supplierRef);
-            ps.setObject(7, ctx.actorId());
-            ps.setObject(8, ctx.correlationId());
+            ps.setLong(6, costPiastres);
+            ps.setString(7, supplierRef);
+            ps.setObject(8, ctx.actorId());
+            ps.setObject(9, ctx.correlationId());
             ps.executeUpdate();
         }
 
@@ -148,6 +150,10 @@ public final class MurabahaService {
         if (asset.book() != Book.ISL) {
             throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "assetId",
                     "Murabaha possession requires an ISL book asset");
+        }
+        if (!branchId.equals(asset.branchId())) {
+            throw new ProductException(ProductErrorCode.BRANCH_INELIGIBLE, ctx.correlationId(), "branchId",
+                    "Asset belongs to branch " + asset.branchId() + " and cannot record possession at branch " + branchId);
         }
         gov.requireGrant(conn, ctx, ProductGovernance.ACTION_ACQUIRE_ASSET,
                 ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "BRANCH", branchId, branchId, Book.ISL, null);
@@ -209,21 +215,32 @@ public final class MurabahaService {
                     "Exactly one obligor is required");
         }
 
+        ScopedPrincipal originator = gov.requireHumanActor(conn, ctx);
         AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), customerIslAccountId, Book.ISL, ctx.correlationId());
-        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "IS01", Book.ISL, acct.branchId(), startDate);
+        gov.requireAccountOwner(conn, ctx.runId(), acct.id(), obligorPersonId, obligorCompanyId, ctx.asOf(), ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "IS01", Book.ISL, acct.branchId(), startDate, salePricePiastres);
         var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.ISL, salePricePiastres);
 
+        // Lock asset FOR UPDATE to serialize concurrent sale attempts against the same asset!
+        AssetView asset = requireAsset(conn, ctx.runId(), assetId, ctx.correlationId(), true);
+        String termsDigest = ProductGovernance.sha256Hex("IS01|" + contractRef + "|" + asset.tag()
+                + "|" + asset.costPiastres() + "|" + salePricePiastres + "|" + installmentCount);
         Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
         if (existing.isPresent()) {
+            ProductGovernance.verifyReplayContractMatches(
+                    existing.get(), "IS01", Book.ISL, templateId, acct.id(), obligorPersonId, obligorCompanyId,
+                    termsDigest, ctx.correlationId());
             return existing.get();
         }
 
-        // Lock asset FOR UPDATE to serialize concurrent sale attempts against the same asset!
-        AssetView asset = requireAsset(conn, ctx.runId(), assetId, ctx.correlationId(), true);
         if (asset.book() != Book.ISL) {
             throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "assetId",
                     "Murabaha sale requires an ISL book asset");
+        }
+        if (!asset.branchId().equals(acct.branchId())) {
+            throw new ProductException(ProductErrorCode.BRANCH_INELIGIBLE, ctx.correlationId(), "branchId",
+                    "Asset branch " + asset.branchId() + " does not match customer account branch " + acct.branchId());
         }
         if ("SOLD".equals(asset.status())) {
             throw new ProductException(ProductErrorCode.DUPLICATE_ASSET_SALE, ctx.correlationId(), "assetId",
@@ -240,22 +257,20 @@ public final class MurabahaService {
 
         // EG04 checks
         exposure.requireCurrentCreditReport(conn, ctx.runId(), obligorPersonId, obligorCompanyId, startDate, ctx.correlationId());
-        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx.runId(), obligorPersonId, obligorCompanyId,
-                startDate, false, null, ctx.correlationId());
+        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx, obligorPersonId, obligorCompanyId,
+                startDate, originator.personId(), false, null, null, null);
 
         long deferredProfit = salePricePiastres - asset.costPiastres();
         UUID contractId = UUID.nameUUIDFromBytes(("is01:" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
         LocalDate endDate = startDate.plusMonths(installmentCount);
-        String termsDigest = ProductGovernance.sha256Hex("IS01|" + contractRef + "|" + asset.tag()
-                + "|" + asset.costPiastres() + "|" + salePricePiastres + "|" + installmentCount);
 
         // Insert IS01 contract (rate is strictly NULL per DB CHECK and Islamic prohibition of conventional interest).
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.contract (
                     run, id, contract_ref, template, account, book, branch, product_code,
                     obligor_person, obligor_company, principal, limit_amount, rate, basis,
-                    starts, ends, state, terms_digest, deferred_profit, actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, 'ISL', ?, 'IS01', ?, ?, ?, ?, NULL, 'FIXED_SCHEDULE', ?, ?, 'ACTIVE', ?, ?, ?, ?)
+                    starts, ends, state, terms_digest, deferred_profit, created_by, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'ISL', ?, 'IS01', ?, ?, ?, ?, NULL, 'FIXED_SCHEDULE', ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, contractId);
@@ -272,7 +287,8 @@ public final class MurabahaService {
             ps.setString(13, termsDigest);
             ps.setLong(14, deferredProfit);
             ps.setObject(15, ctx.actorId());
-            ps.setObject(16, ctx.correlationId());
+            ps.setObject(16, ctx.actorId());
+            ps.setObject(17, ctx.correlationId());
             ps.executeUpdate();
         }
 
@@ -366,6 +382,10 @@ public final class MurabahaService {
         UUID expectedJournalId = LedgerService.deterministicJournalId(ctx.runId(), effect);
         Optional<CollectionResult> replay = checkCollectionReplay(conn, ctx.runId(), c, expectedJournalId);
         if (replay.isPresent()) {
+            if (replay.get().totalCollectedPiastres() != paymentPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "paymentPiastres",
+                        "Installment payment reference already posted with amount " + replay.get().totalCollectedPiastres());
+            }
             return replay.get();
         }
 
@@ -455,6 +475,7 @@ public final class MurabahaService {
                 ps.setObject(4, contractId);
                 ps.executeUpdate();
             }
+            exposure.releaseAllGroupExposuresForContract(conn, ctx, contractId);
         }
         return new CollectionResult(contractId, paymentPiastres, 0L, paymentPiastres,
                 newGrossRemaining, 0L, posted.journalId(), false);
@@ -488,7 +509,15 @@ public final class MurabahaService {
 
         Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), contractId, cutoffDate, "MURABAHA_PROFIT");
         if (replay.isPresent()) {
+            if (replay.get().amountPiastres() != profitReleasePiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "profitReleasePiastres",
+                        "Murabaha profit cutoff already posted with amount " + replay.get().amountPiastres());
+            }
             return replay.get();
+        }
+        if (!"ACTIVE".equals(c.state()) && !"PAID_OFF".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "Murabaha profit cannot be recognized in state " + c.state());
         }
         if (profitReleasePiastres > c.deferredProfitPiastres()) {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "profitReleasePiastres",
@@ -637,7 +666,7 @@ public final class MurabahaService {
 
     private Optional<AssetView> findAssetByTag(Connection conn, UUID runId, String tag) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT id, run, tag, book, cost, eligible_value, status, supplier_ref, acquisition_journal, version
+                SELECT id, run, tag, book, branch, cost, eligible_value, status, supplier_ref, acquisition_journal, version
                 FROM products.asset WHERE run = ? AND tag = ?
                 """)) {
             ps.setObject(1, runId);
@@ -650,7 +679,7 @@ public final class MurabahaService {
 
     private AssetView requireAsset(Connection conn, UUID runId, UUID id, UUID correlationId, boolean lock) throws SQLException {
         String sql = """
-                SELECT id, run, tag, book, cost, eligible_value, status, supplier_ref, acquisition_journal, version
+                SELECT id, run, tag, book, branch, cost, eligible_value, status, supplier_ref, acquisition_journal, version
                 FROM products.asset WHERE run = ? AND id = ?
                 """ + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -671,6 +700,7 @@ public final class MurabahaService {
                 rs.getObject("run", UUID.class),
                 rs.getString("tag"),
                 Book.valueOf(rs.getString("book")),
+                rs.getObject("branch", UUID.class),
                 rs.getLong("cost"),
                 rs.getLong("eligible_value"),
                 rs.getString("status"),

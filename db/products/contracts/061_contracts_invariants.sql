@@ -70,7 +70,14 @@ BEGIN
        OR NEW.branch <> OLD.branch
        OR NEW.product_code <> OLD.product_code
        OR NEW.starts <> OLD.starts
-       OR NEW.terms_digest <> OLD.terms_digest THEN
+       OR NEW.terms_digest <> OLD.terms_digest
+       OR NEW.created_by <> OLD.created_by
+       OR NEW.obligor_person IS DISTINCT FROM OLD.obligor_person
+       OR NEW.obligor_company IS DISTINCT FROM OLD.obligor_company
+       OR NEW.is_insider_exception <> OLD.is_insider_exception
+       OR NEW.exception_resolution_digest IS DISTINCT FROM OLD.exception_resolution_digest
+       OR NEW.exception_case_id IS DISTINCT FROM OLD.exception_case_id
+       OR NEW.exception_approver IS DISTINCT FROM OLD.exception_approver THEN
         RAISE EXCEPTION 'Product contract immutable identity/terms cannot be altered' USING ERRCODE = '55000';
     END IF;
 
@@ -94,13 +101,63 @@ CREATE TRIGGER trg_contract_validate_write
     BEFORE INSERT OR UPDATE OR DELETE ON products.contract
     FOR EACH ROW EXECUTE FUNCTION products.validate_contract_write();
 
+CREATE FUNCTION products.validate_asset_write() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Product asset cannot be deleted' USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.tag <> OLD.tag
+       OR NEW.book <> OLD.book
+       OR NEW.branch <> OLD.branch
+       OR NEW.cost <> OLD.cost
+       OR NEW.supplier_ref <> OLD.supplier_ref THEN
+        RAISE EXCEPTION 'Product asset immutable identity/cost/branch/supplier cannot be altered' USING ERRCODE = '55000';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_asset_validate_write
+    BEFORE UPDATE OR DELETE ON products.asset
+    FOR EACH ROW EXECUTE FUNCTION products.validate_asset_write();
+
 CREATE FUNCTION products.validate_ownership_event_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+    asset_status text;
     acq_eff timestamptz;
     pos_eff timestamptz;
+    prior_sale_exists boolean;
 BEGIN
-    IF NEW.kind = 'POSSESSION' THEN
+    SELECT status INTO asset_status
+    FROM products.asset
+    WHERE run = NEW.run AND id = NEW.asset
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Asset % not found in run %', NEW.asset, NEW.run
+            USING ERRCODE = '23503';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1 FROM products.ownership_event
+        WHERE run = NEW.run AND asset = NEW.asset AND kind = 'SALE'
+    ) INTO prior_sale_exists;
+
+    IF NEW.kind = 'ACQUISITION' THEN
+        IF asset_status = 'SOLD' OR prior_sale_exists THEN
+            RAISE EXCEPTION 'Asset % has already been sold and cannot record a new ACQUISITION', NEW.asset
+                USING ERRCODE = '23514';
+        END IF;
+    ELSIF NEW.kind = 'POSSESSION' THEN
+        IF asset_status <> 'ACQUIRED' THEN
+            RAISE EXCEPTION 'Asset % must be ACQUIRED before POSSESSION (status=%)', NEW.asset, asset_status
+                USING ERRCODE = '23514';
+        END IF;
+
         SELECT effective INTO acq_eff
         FROM products.ownership_event
         WHERE run = NEW.run AND asset = NEW.asset AND cycle = NEW.cycle AND kind = 'ACQUISITION';
@@ -113,6 +170,16 @@ BEGIN
             RAISE EXCEPTION 'Possession effective time cannot precede acquisition time' USING ERRCODE = '23514';
         END IF;
     ELSIF NEW.kind = 'SALE' THEN
+        IF prior_sale_exists OR asset_status = 'SOLD' THEN
+            RAISE EXCEPTION 'Asset % has already been sold; duplicate SALE across any cycle is prohibited', NEW.asset
+                USING ERRCODE = '23514';
+        END IF;
+
+        IF asset_status <> 'POSSESSED' THEN
+            RAISE EXCEPTION 'Asset % must be POSSESSED before SALE (status=%)', NEW.asset, asset_status
+                USING ERRCODE = '23514';
+        END IF;
+
         SELECT effective INTO acq_eff
         FROM products.ownership_event
         WHERE run = NEW.run AND asset = NEW.asset AND cycle = NEW.cycle AND kind = 'ACQUISITION';

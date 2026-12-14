@@ -55,6 +55,8 @@ public final class ProductModels {
             long writtenOffPrincipalPiastres,
             int daysPastDue,
             boolean isInsiderException,
+            long reservedLimitPiastres,
+            UUID createdByActorId,
             long version) {}
 
     public record AssetView(
@@ -62,6 +64,7 @@ public final class ProductModels {
             UUID runId,
             String tag,
             Book book,
+            UUID branchId,
             long costPiastres,
             long eligibleValuePiastres,
             String status,
@@ -132,4 +135,25 @@ public final class ProductModels {
             UUID caseId,
             UUID approverPersonId,
             long recoveredTotalPiastres) {}
+
+    public record RevolvingHoldView(
+            UUID id,
+            UUID contractId,
+            String holdRef,
+            long amountPiastres,
+            long capturedPiastres,
+            String status,
+            Instant expiresAt) {}
+
+    public record TermBreakQuoteView(
+            UUID id,
+            UUID contractId,
+            String quoteRef,
+            long principalPiastres,
+            long accruedSnapshotPiastres,
+            long quotedInterestPayoutPiastres,
+            long forfeitedInterestPiastres,
+            Instant expiresAt,
+            String status,
+            UUID approverPersonId) {}
 }

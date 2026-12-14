@@ -1,6 +1,7 @@
 package bank.products.conventional;
 
 import bank.access.AccessService;
+import bank.access.ScopedPrincipal;
 import bank.accounting.AccountPosition;
 import bank.accounting.AccountingException;
 import bank.accounting.Book;
@@ -22,6 +23,7 @@ import bank.products.common.ProductModels.AccrualResult;
 import bank.products.common.ProductModels.CollectionResult;
 import bank.products.common.ProductModels.ContractView;
 import bank.products.common.ProductModels.ProductContext;
+import bank.products.common.ProductModels.RevolvingHoldView;
 import bank.products.common.ProductModels.RevolvingStatementView;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +32,7 @@ import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -79,6 +82,29 @@ public final class ConventionalCreditService {
             int installmentCount,
             boolean statutoryInsiderException,
             String exceptionResolutionDigest) throws SQLException {
+        return originateLoan(conn, ctx, productCode, contractRef, templateId, borrowerAccountId,
+                obligorPersonId, obligorCompanyId, exposureGroupRef, principalPiastres, annualRate,
+                startDate, installmentCount, statutoryInsiderException, null, null, exceptionResolutionDigest);
+    }
+
+    public ContractView originateLoan(
+            Connection conn,
+            ProductContext ctx,
+            String productCode,
+            String contractRef,
+            UUID templateId,
+            UUID borrowerAccountId,
+            UUID obligorPersonId,
+            UUID obligorCompanyId,
+            UUID exposureGroupRef,
+            long principalPiastres,
+            BigDecimal annualRate,
+            LocalDate startDate,
+            int installmentCount,
+            boolean statutoryInsiderException,
+            UUID exceptionCaseId,
+            UUID exceptionApproverActorId,
+            String exceptionResolutionDigest) throws SQLException {
         if (!"CR01".equals(productCode) && !"CR02".equals(productCode)) {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "productCode",
                     "Expected CR01 or CR02");
@@ -93,34 +119,40 @@ public final class ConventionalCreditService {
                     "Exactly one obligor is required");
         }
 
+        ScopedPrincipal originator = gov.requireHumanActor(conn, ctx);
         AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), borrowerAccountId, Book.CONV, ctx.correlationId());
-        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, productCode, Book.CONV, acct.branchId(), startDate);
+        gov.requireAccountOwner(conn, ctx.runId(), acct.id(), obligorPersonId, obligorCompanyId, ctx.asOf(), ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, productCode, Book.CONV, acct.branchId(), startDate, principalPiastres);
         var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.CONV, principalPiastres);
 
+        String termsDigest = ProductGovernance.sha256Hex(productCode + "|" + contractRef + "|" + principalPiastres
+                + "|" + annualRate.stripTrailingZeros() + "|" + startDate + "|" + installmentCount);
         Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
         if (existing.isPresent()) {
+            ProductGovernance.verifyReplayContractMatches(
+                    existing.get(), productCode, Book.CONV, templateId, acct.id(), obligorPersonId, obligorCompanyId,
+                    termsDigest, ctx.correlationId());
             return existing.get();
         }
 
         // EG04 checks: current simulated credit report + insider/indirect-ownership prohibition.
         exposure.requireCurrentCreditReport(conn, ctx.runId(), obligorPersonId, obligorCompanyId, startDate, ctx.correlationId());
-        boolean insiderExceptionUsed = exposure.checkRelatedPartyAndInsiderRestriction(
-                conn, ctx.runId(), obligorPersonId, obligorCompanyId, startDate,
-                statutoryInsiderException, exceptionResolutionDigest, ctx.correlationId());
+        Optional<UUID> exceptionApproverPerson = exposure.checkRelatedPartyAndInsiderRestriction(
+                conn, ctx, obligorPersonId, obligorCompanyId, startDate, originator.personId(),
+                statutoryInsiderException, exceptionCaseId, exceptionApproverActorId, exceptionResolutionDigest);
+        boolean insiderExceptionUsed = exceptionApproverPerson.isPresent();
 
         UUID contractId = UUID.nameUUIDFromBytes((productCode + ":" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
         LocalDate endDate = startDate.plusMonths(installmentCount);
-        String termsDigest = ProductGovernance.sha256Hex(productCode + "|" + contractRef + "|" + principalPiastres
-                + "|" + annualRate.stripTrailingZeros() + "|" + startDate + "|" + installmentCount);
 
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.contract (
                     run, id, contract_ref, template, account, book, branch, product_code,
                     obligor_person, obligor_company, principal, limit_amount, rate, basis,
                     starts, ends, state, terms_digest, is_insider_exception, exception_resolution_digest,
-                    actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, ?, ?, ?, ?, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)
+                    exception_case_id, exception_approver, created_by, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, ?, ?, ?, ?, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, contractId);
@@ -139,8 +171,11 @@ public final class ConventionalCreditService {
             ps.setString(15, termsDigest);
             ps.setBoolean(16, insiderExceptionUsed);
             ps.setString(17, insiderExceptionUsed ? exceptionResolutionDigest : null);
-            ps.setObject(18, ctx.actorId());
-            ps.setObject(19, ctx.correlationId());
+            ps.setObject(18, insiderExceptionUsed ? exceptionCaseId : null);
+            ps.setObject(19, insiderExceptionUsed ? exceptionApproverPerson.get() : null);
+            ps.setObject(20, ctx.actorId());
+            ps.setObject(21, ctx.actorId());
+            ps.setObject(22, ctx.correlationId());
             ps.executeUpdate();
         }
 
@@ -196,7 +231,13 @@ public final class ConventionalCreditService {
         }
         gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
+        if (accrualDate.isBefore(c.starts())) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "accrualDate",
+                    "Loan accrual date " + accrualDate + " precedes start date " + c.starts());
+        }
 
+        // Check persisted accrual log BEFORE recomputing from live remaining principal so
+        // post-repayment idempotent replay on an earlier accrual date returns cleanly.
         Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), contractId, accrualDate, "LOAN_INTEREST");
         if (replay.isPresent()) {
             return replay.get();
@@ -266,6 +307,10 @@ public final class ConventionalCreditService {
         UUID expectedJournalId = LedgerService.deterministicJournalId(ctx.runId(), effect);
         Optional<CollectionResult> replay = checkCollectionReplay(conn, ctx.runId(), c, expectedJournalId);
         if (replay.isPresent()) {
+            if (replay.get().totalCollectedPiastres() != paymentPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "paymentPiastres",
+                        "Payment reference already posted with amount " + replay.get().totalCollectedPiastres());
+            }
             return replay.get();
         }
 
@@ -320,6 +365,9 @@ public final class ConventionalCreditService {
             ps.setObject(6, contractId);
             ps.executeUpdate();
         }
+        if ("PAID_OFF".equals(newState)) {
+            exposure.releaseAllGroupExposuresForContract(conn, ctx, contractId);
+        }
         return new CollectionResult(contractId, paymentPiastres, toInterest, toPrincipal,
                 newRemainingPrin, newAccrued, posted.journalId(), false);
     }
@@ -346,28 +394,52 @@ public final class ConventionalCreditService {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "overdraftLimit",
                     "contractRef, positive overdraftLimit, nonnegative rate, startDate and endDate required");
         }
+        ScopedPrincipal originator = gov.requireHumanActor(conn, ctx);
         AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), accountId, Book.CONV, ctx.correlationId());
-        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "CR03", Book.CONV, acct.branchId(), startDate);
-        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
+        if (!"AC01".equals(acct.templateCode()) && !"AC02".equals(acct.templateCode())) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "accountId",
+                    "CR03 overdraft requires an AC01/AC02 current account");
+        }
+        gov.requireAccountOwner(conn, ctx.runId(), acct.id(), obligorPersonId, obligorCompanyId, ctx.asOf(), ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "CR03", Book.CONV, acct.branchId(), startDate, overdraftLimitPiastres);
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.CONV, overdraftLimitPiastres);
 
+        String termsDigest = ProductGovernance.sha256Hex("CR03|" + contractRef + "|" + overdraftLimitPiastres + "|" + startDate + "|" + endDate);
         Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
         if (existing.isPresent()) {
+            ProductGovernance.verifyReplayContractMatches(
+                    existing.get(), "CR03", Book.CONV, templateId, acct.id(), obligorPersonId, obligorCompanyId,
+                    termsDigest, ctx.correlationId());
             return existing.get();
         }
 
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1 FROM products.contract
+                WHERE run = ? AND account = ? AND product_code = 'CR03' AND state = 'ACTIVE'
+                FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, acct.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "accountId",
+                            "Account already has an active CR03 overdraft facility");
+                }
+            }
+        }
+
         exposure.requireCurrentCreditReport(conn, ctx.runId(), obligorPersonId, obligorCompanyId, startDate, ctx.correlationId());
-        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx.runId(), obligorPersonId, obligorCompanyId,
-                startDate, false, null, ctx.correlationId());
+        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx, obligorPersonId, obligorCompanyId,
+                startDate, originator.personId(), false, null, null, null);
 
         UUID contractId = UUID.nameUUIDFromBytes(("cr03:" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
-        String termsDigest = ProductGovernance.sha256Hex("CR03|" + contractRef + "|" + overdraftLimitPiastres + "|" + startDate + "|" + endDate);
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.contract (
                     run, id, contract_ref, template, account, book, branch, product_code,
                     obligor_person, obligor_company, principal, limit_amount, rate, basis,
-                    starts, ends, state, terms_digest, actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'CR03', ?, ?, 0, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?)
+                    starts, ends, state, terms_digest, created_by, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'CR03', ?, ?, 0, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, contractId);
@@ -383,7 +455,8 @@ public final class ConventionalCreditService {
             ps.setDate(12, Date.valueOf(endDate));
             ps.setString(13, termsDigest);
             ps.setObject(14, ctx.actorId());
-            ps.setObject(15, ctx.correlationId());
+            ps.setObject(15, ctx.actorId());
+            ps.setObject(16, ctx.correlationId());
             ps.executeUpdate();
         }
 
@@ -398,6 +471,8 @@ public final class ConventionalCreditService {
         } catch (AccountingException ex) {
             throw ProductGovernance.mapAccounting(ex, ctx.correlationId());
         }
+        gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_APPROVE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, overdraftLimitPiastres);
         return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
     }
 
@@ -468,9 +543,32 @@ public final class ConventionalCreditService {
             throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
                     "Conventional CR03 overdraft contract required");
         }
-        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, maxSweepPiastres);
 
+        String effect = "cr03:sweep:" + overdraftContractId + ":" + sweepRef;
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        Optional<Long> existingAmt = findJournalLineAmount(conn, ctx.runId(), effect);
+        if (existingAmt.isPresent()) {
+            long amt = existingAmt.get();
+            if (amt > maxSweepPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "maxSweepPiastres",
+                        "Sweep reference already posted for amount " + amt);
+            }
+            return postJournal(conn, ctx, period, effect, "J07", "CR03:SWEEP:" + c.contractRef(),
+                    List.of(
+                            PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.D, amt),
+                            PostingLine.forGl("1220", Book.CONV, c.branchId(), Side.C, amt, LineDetailRef.facility(overdraftContractId))
+                    ));
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1 FROM accounts.position WHERE run = ? AND account = ? FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, c.accountId());
+            ps.executeQuery().close();
+        }
         AccountPosition pos = PositionService.getPosition(conn, ctx.runId(), c.accountId())
                 .orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND, ctx.correlationId(),
                         "accountId", "Account position not found"));
@@ -480,13 +578,17 @@ public final class ConventionalCreditService {
                     "No positive deposit balance or utilized overdraft available to sweep");
         }
 
-        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
-        return postJournal(conn, ctx, period, "cr03:sweep:" + overdraftContractId + ":" + sweepRef, "J07",
+        PostingResult posted = postJournal(conn, ctx, period, effect, "J07",
                 "CR03:SWEEP:" + c.contractRef(),
                 List.of(
                         PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.D, sweepAmt),
                         PostingLine.forGl("1220", Book.CONV, c.branchId(), Side.C, sweepAmt, LineDetailRef.facility(overdraftContractId))
                 ));
+        if (!posted.idempotentReplay()) {
+            gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                    ProductGovernance.PURPOSE_PRODUCT_SERVICING, sweepAmt);
+        }
+        return posted;
     }
 
     /**
@@ -509,28 +611,33 @@ public final class ConventionalCreditService {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "creditLimit",
                     "contractRef, positive creditLimit, nonnegative rate, startDate and endDate required");
         }
+        ScopedPrincipal originator = gov.requireHumanActor(conn, ctx);
         AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), repaymentAccountId, Book.CONV, ctx.correlationId());
-        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "CD02", Book.CONV, acct.branchId(), startDate);
-        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
+        gov.requireAccountOwner(conn, ctx.runId(), acct.id(), obligorPersonId, null, ctx.asOf(), ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "CD02", Book.CONV, acct.branchId(), startDate, creditLimitPiastres);
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_APPROVE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.CONV, creditLimitPiastres);
 
+        String termsDigest = ProductGovernance.sha256Hex("CD02|" + contractRef + "|" + creditLimitPiastres + "|" + startDate);
         Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
         if (existing.isPresent()) {
+            ProductGovernance.verifyReplayContractMatches(
+                    existing.get(), "CD02", Book.CONV, templateId, acct.id(), obligorPersonId, null,
+                    termsDigest, ctx.correlationId());
             return existing.get();
         }
 
         exposure.requireCurrentCreditReport(conn, ctx.runId(), obligorPersonId, null, startDate, ctx.correlationId());
-        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx.runId(), obligorPersonId, null,
-                startDate, false, null, ctx.correlationId());
+        exposure.checkRelatedPartyAndInsiderRestriction(conn, ctx, obligorPersonId, null,
+                startDate, originator.personId(), false, null, null, null);
 
         UUID contractId = UUID.nameUUIDFromBytes(("cd02:" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
-        String termsDigest = ProductGovernance.sha256Hex("CD02|" + contractRef + "|" + creditLimitPiastres + "|" + startDate);
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.contract (
                     run, id, contract_ref, template, account, book, branch, product_code,
                     obligor_person, principal, limit_amount, rate, basis, starts, ends, state,
-                    terms_digest, actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'CD02', ?, 0, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?)
+                    terms_digest, created_by, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'CD02', ?, 0, ?, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, contractId);
@@ -545,18 +652,157 @@ public final class ConventionalCreditService {
             ps.setDate(11, Date.valueOf(endDate));
             ps.setString(12, termsDigest);
             ps.setObject(13, ctx.actorId());
-            ps.setObject(14, ctx.correlationId());
+            ps.setObject(14, ctx.actorId());
+            ps.setObject(15, ctx.correlationId());
             ps.executeUpdate();
         }
         if (exposureGroupRef != null) {
             exposure.reserveGroupExposure(conn, ctx, exposureGroupRef, contractId, creditLimitPiastres,
                     endDate.atStartOfDay(ProductGovernance.CAIRO_ZONE).toInstant());
         }
+        gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_APPROVE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, creditLimitPiastres);
         return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
     }
 
     /**
-     * Captures revolving credit card spend against unused limit via J05 (1230 -> 2110).
+     * Authorizes a revolving card hold, reserving CD02 limit headroom until capture, release, or expiry.
+     */
+    public RevolvingHoldView authorizeRevolvingCard(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            String holdRef,
+            long amountPiastres,
+            Instant expiresAt) throws SQLException {
+        if (holdRef == null || holdRef.isBlank() || amountPiastres <= 0 || expiresAt == null) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                    "holdRef, positive amountPiastres and expiresAt are required");
+        }
+        if (!expiresAt.isAfter(ctx.asOf())) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "expiresAt",
+                    "Hold expiry must follow ctx.asOf()");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, amountPiastres);
+
+        Optional<RevolvingHoldView> existing = findRevolvingHold(conn, ctx.runId(), cardContractId, holdRef, false);
+        if (existing.isPresent()) {
+            if (existing.get().amountPiastres() != amountPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "holdRef",
+                        "Hold reference already exists with different amount");
+            }
+            return existing.get();
+        }
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "CD02 contract is not ACTIVE");
+        }
+        long availableHeadroom = c.limitPiastres() - c.principalPiastres() - c.reservedLimitPiastres();
+        if (amountPiastres > availableHeadroom) {
+            throw new ProductException(ProductErrorCode.CARD_LIMIT_EXCEEDED, ctx.correlationId(), "amount",
+                    "Authorization " + amountPiastres + " exceeds revolving card headroom " + availableHeadroom);
+        }
+
+        UUID holdId = UUID.nameUUIDFromBytes(("cd02-hold:" + ctx.runId() + ":" + cardContractId + ":" + holdRef)
+                .getBytes(StandardCharsets.UTF_8));
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO products.revolving_hold (
+                    run, id, contract, hold_ref, amount, captured_amount, status, expires_at, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 0, 'ACTIVE', ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, holdId);
+            ps.setObject(3, cardContractId);
+            ps.setString(4, holdRef);
+            ps.setLong(5, amountPiastres);
+            ps.setTimestamp(6, Timestamp.from(expiresAt));
+            ps.setObject(7, ctx.actorId());
+            ps.setObject(8, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET reserved_limit = reserved_limit + ?, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, amountPiastres);
+            ps.setObject(2, ctx.actorId());
+            ps.setObject(3, ctx.correlationId());
+            ps.setObject(4, ctx.runId());
+            ps.setObject(5, cardContractId);
+            ps.executeUpdate();
+        }
+        return new RevolvingHoldView(holdId, cardContractId, holdRef, amountPiastres, 0L, "ACTIVE", expiresAt);
+    }
+
+    /**
+     * Releases an active CD02 revolving card authorization hold, restoring unused headroom.
+     */
+    public RevolvingHoldView releaseRevolvingCardHold(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            String holdRef) throws SQLException {
+        if (holdRef == null || holdRef.isBlank()) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "holdRef",
+                    "holdRef is required");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
+
+        RevolvingHoldView hold = findRevolvingHold(conn, ctx.runId(), cardContractId, holdRef, true)
+                .orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND, ctx.correlationId(),
+                        "holdRef", "Revolving hold not found"));
+        if ("RELEASED".equals(hold.status())) {
+            return hold;
+        }
+        if (!"ACTIVE".equals(hold.status())) {
+            throw new ProductException(ProductErrorCode.HOLD_NOT_ACTIVE, ctx.correlationId(), "holdRef",
+                    "Hold is in state " + hold.status() + " and cannot be released");
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.revolving_hold
+                SET status = 'RELEASED', version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setObject(1, ctx.actorId());
+            ps.setObject(2, ctx.correlationId());
+            ps.setObject(3, ctx.runId());
+            ps.setObject(4, hold.id());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET reserved_limit = reserved_limit - ?, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, hold.amountPiastres());
+            ps.setObject(2, ctx.actorId());
+            ps.setObject(3, ctx.correlationId());
+            ps.setObject(4, ctx.runId());
+            ps.setObject(5, cardContractId);
+            ps.executeUpdate();
+        }
+        return findRevolvingHold(conn, ctx.runId(), cardContractId, holdRef, false).orElseThrow();
+    }
+
+    /**
+     * Captures revolving credit card spend against unused limit (or an active authorization hold)
+     * via J05 (1230 -> 2110). Partial capture of a hold automatically releases unused hold headroom.
      */
     public ContractView captureRevolvingCard(
             Connection conn,
@@ -565,26 +811,87 @@ public final class ConventionalCreditService {
             UUID cardInstructionId,
             String captureRef,
             long amountPiastres) throws SQLException {
+        return captureRevolvingCard(conn, ctx, cardContractId, cardInstructionId, null, captureRef, amountPiastres);
+    }
+
+    public ContractView captureRevolvingCard(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            UUID cardInstructionId,
+            String holdRef,
+            String captureRef,
+            long amountPiastres) throws SQLException {
         if (captureRef == null || captureRef.isBlank() || amountPiastres <= 0 || cardInstructionId == null) {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
                     "cardInstructionId, captureRef and positive amount required");
         }
         ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
-        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV || !"ACTIVE".equals(c.state())) {
-            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "contractId",
-                    "Active conventional CD02 revolving card required");
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
         }
         var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, amountPiastres);
 
-        long remainingHeadroom = c.limitPiastres() - c.principalPiastres();
-        if (amountPiastres > remainingHeadroom) {
-            throw new ProductException(ProductErrorCode.CARD_LIMIT_EXCEEDED, ctx.correlationId(), "amount",
-                    "Capture " + amountPiastres + " exceeds revolving card headroom " + remainingHeadroom);
+        String effect = "cd02:cap:" + cardContractId + ":" + captureRef;
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        Optional<Long> priorCapture = findJournalLineAmount(conn, ctx.runId(), effect);
+        if (priorCapture.isPresent()) {
+            // Let LedgerService verify exact canonical payload match and reject conflicting amounts.
+            postJournal(conn, ctx, period, effect, "J05", "CD02:CAP:" + c.contractRef() + ":" + captureRef,
+                    List.of(
+                            PostingLine.forGl("1230", Book.CONV, c.branchId(), Side.D, amountPiastres, LineDetailRef.contract(cardContractId)),
+                            PostingLine.forGl("2110", Book.CONV, c.branchId(), Side.C, amountPiastres, LineDetailRef.instruction(cardInstructionId))
+                    ));
+            return ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), false);
         }
 
-        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
-        PostingResult posted = postJournal(conn, ctx, period, "cd02:cap:" + cardContractId + ":" + captureRef, "J05",
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "contractId",
+                    "Active conventional CD02 revolving card required");
+        }
+
+        long releaseHoldAmount = 0L;
+        if (holdRef != null && !holdRef.isBlank()) {
+            RevolvingHoldView hold = findRevolvingHold(conn, ctx.runId(), cardContractId, holdRef, true)
+                    .orElseThrow(() -> new ProductException(ProductErrorCode.HOLD_NOT_ACTIVE, ctx.correlationId(),
+                            "holdRef", "Revolving hold not found"));
+            if (!"ACTIVE".equals(hold.status())) {
+                throw new ProductException(ProductErrorCode.HOLD_NOT_ACTIVE, ctx.correlationId(), "holdRef",
+                        "Hold " + holdRef + " is not ACTIVE (status=" + hold.status() + ")");
+            }
+            if (!ctx.asOf().isBefore(hold.expiresAt())) {
+                throw new ProductException(ProductErrorCode.HOLD_NOT_ACTIVE, ctx.correlationId(), "holdRef",
+                        "Hold " + holdRef + " expired at " + hold.expiresAt());
+            }
+            if (amountPiastres > hold.amountPiastres()) {
+                throw new ProductException(ProductErrorCode.CARD_LIMIT_EXCEEDED, ctx.correlationId(), "amount",
+                        "Capture " + amountPiastres + " exceeds hold amount " + hold.amountPiastres());
+            }
+            releaseHoldAmount = hold.amountPiastres();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE products.revolving_hold
+                    SET status = 'CAPTURED', captured_amount = ?, version = version + 1, updated_at = now(),
+                        actor = ?, correlation = ?
+                    WHERE run = ? AND id = ?
+                    """)) {
+                ps.setLong(1, amountPiastres);
+                ps.setObject(2, ctx.actorId());
+                ps.setObject(3, ctx.correlationId());
+                ps.setObject(4, ctx.runId());
+                ps.setObject(5, hold.id());
+                ps.executeUpdate();
+            }
+        } else {
+            long remainingHeadroom = c.limitPiastres() - c.principalPiastres() - c.reservedLimitPiastres();
+            if (amountPiastres > remainingHeadroom) {
+                throw new ProductException(ProductErrorCode.CARD_LIMIT_EXCEEDED, ctx.correlationId(), "amount",
+                        "Capture " + amountPiastres + " exceeds revolving card headroom " + remainingHeadroom);
+            }
+        }
+
+        PostingResult posted = postJournal(conn, ctx, period, effect, "J05",
                 "CD02:CAP:" + c.contractRef() + ":" + captureRef,
                 List.of(
                         PostingLine.forGl("1230", Book.CONV, c.branchId(), Side.D, amountPiastres, LineDetailRef.contract(cardContractId)),
@@ -595,15 +902,16 @@ public final class ConventionalCreditService {
                     ProductGovernance.PURPOSE_PRODUCT_SERVICING, amountPiastres);
             try (PreparedStatement ps = conn.prepareStatement("""
                     UPDATE products.contract
-                    SET principal = principal + ?, version = version + 1, updated_at = now(),
-                        actor = ?, correlation = ?
+                    SET principal = principal + ?, reserved_limit = reserved_limit - ?,
+                        version = version + 1, updated_at = now(), actor = ?, correlation = ?
                     WHERE run = ? AND id = ?
                     """)) {
                 ps.setLong(1, amountPiastres);
-                ps.setObject(2, ctx.actorId());
-                ps.setObject(3, ctx.correlationId());
-                ps.setObject(4, ctx.runId());
-                ps.setObject(5, cardContractId);
+                ps.setLong(2, releaseHoldAmount);
+                ps.setObject(3, ctx.actorId());
+                ps.setObject(4, ctx.correlationId());
+                ps.setObject(5, ctx.runId());
+                ps.setObject(6, cardContractId);
                 ps.executeUpdate();
             }
         }
@@ -611,7 +919,193 @@ public final class ConventionalCreditService {
     }
 
     /**
-     * Issues a CD02 revolving card billing statement and records a due installment for arrears aging.
+     * Settles a captured CD02 revolving card obligation via J05 (2110 -> 1100).
+     */
+    public PostingResult settleRevolvingCardCapture(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            UUID cardInstructionId,
+            String settleRef,
+            long amountPiastres) throws SQLException {
+        if (settleRef == null || settleRef.isBlank() || amountPiastres <= 0 || cardInstructionId == null) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                    "cardInstructionId, settleRef and positive amount required");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
+        }
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, amountPiastres);
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        String evDigest = ProductGovernance.sha256Hex("cd02:settle|" + cardContractId + "|" + settleRef + "|" + amountPiastres);
+        UUID evId = LedgerService.createEvidence(conn, ctx.runId(), "CARD_SETTLEMENT",
+                cardContractId + ":" + settleRef, 1, evDigest, "CD02_SETTLEMENT", ctx.actorId(), ctx.correlationId());
+        PostingResult posted = postJournal(conn, ctx, period, "cd02:settle:" + cardContractId + ":" + settleRef, "J05",
+                "CD02:SETTLE:" + c.contractRef() + ":" + settleRef,
+                List.of(
+                        PostingLine.forGl("2110", Book.CONV, c.branchId(), Side.D, amountPiastres, LineDetailRef.instruction(cardInstructionId)),
+                        PostingLine.forGl("1100", Book.CONV, c.branchId(), Side.C, amountPiastres, LineDetailRef.evidence(evId))
+                ));
+        if (!posted.idempotentReplay()) {
+            gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                    ProductGovernance.PURPOSE_PRODUCT_SERVICING, amountPiastres);
+        }
+        return posted;
+    }
+
+    /**
+     * Applies a settled merchant refund to a CD02 revolving card via J05:
+     * credits 1230 up to principal balance, and credits any excess over card debt to customer deposit 2010!
+     */
+    public ContractView refundRevolvingCard(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            String refundRef,
+            long amountPiastres) throws SQLException {
+        if (refundRef == null || refundRef.isBlank() || amountPiastres <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                    "refundRef and positive amountPiastres required");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
+        }
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, amountPiastres);
+
+        String effect = "cd02:refund:" + cardContractId + ":" + refundRef;
+        Optional<Long> prior = findJournalLineAmount(conn, ctx.runId(), effect);
+        if (prior.isPresent()) {
+            if (prior.get() != amountPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "refundRef",
+                        "Refund reference already posted with different amount " + prior.get());
+            }
+            return c;
+        }
+
+        // CHART.md J05: Cap cumulative merchant refunds by net captured amount on the card contract.
+        long totalCaptured = sumCardCapturedAmount(conn, ctx.runId(), cardContractId);
+        long priorRefunds = sumCardRefundedAmount(conn, ctx.runId(), cardContractId);
+        long remainingRefundCap = totalCaptured - priorRefunds;
+        if (amountPiastres > remainingRefundCap) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amountPiastres",
+                    "Refund " + amountPiastres + " exceeds remaining net captured cap " + Math.max(0L, remainingRefundCap));
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        long toCardPrincipal = Math.min(amountPiastres, c.principalPiastres());
+        long excessToDeposit = amountPiastres - toCardPrincipal;
+
+        String evDigest = ProductGovernance.sha256Hex("cd02:refund|" + cardContractId + "|" + refundRef + "|" + amountPiastres);
+        UUID evId = LedgerService.createEvidence(conn, ctx.runId(), "MERCHANT_REFUND_SETTLEMENT",
+                cardContractId + ":" + refundRef, 1, evDigest, "CD02_REFUND", ctx.actorId(), ctx.correlationId());
+
+        List<PostingLine> lines = new ArrayList<>();
+        lines.add(PostingLine.forGl("1100", Book.CONV, c.branchId(), Side.D, amountPiastres, LineDetailRef.evidence(evId)));
+        if (toCardPrincipal > 0) {
+            lines.add(PostingLine.forGl("1230", Book.CONV, c.branchId(), Side.C, toCardPrincipal, LineDetailRef.contract(cardContractId)));
+        }
+        if (excessToDeposit > 0) {
+            gov.requireActiveAccount(conn, ctx.runId(), c.accountId(), Book.CONV, ctx.correlationId());
+            lines.add(PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.C, excessToDeposit));
+        }
+
+        PostingResult posted = postJournal(conn, ctx, period, effect, "J05",
+                "CD02:REFUND:" + c.contractRef() + ":" + refundRef, lines);
+        if (!posted.idempotentReplay()) {
+            gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                    ProductGovernance.PURPOSE_PRODUCT_SERVICING, amountPiastres);
+            if (toCardPrincipal > 0) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        UPDATE products.contract
+                        SET principal = principal - ?, version = version + 1, updated_at = now(),
+                            actor = ?, correlation = ?
+                        WHERE run = ? AND id = ?
+                        """)) {
+                    ps.setLong(1, toCardPrincipal);
+                    ps.setObject(2, ctx.actorId());
+                    ps.setObject(3, ctx.correlationId());
+                    ps.setObject(4, ctx.runId());
+                    ps.setObject(5, cardContractId);
+                    ps.executeUpdate();
+                }
+            }
+        }
+        return ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), false);
+    }
+
+    /**
+     * Accrues simple actual/365 revolving credit card interest via J07 (1240 -> 4010).
+     */
+    public AccrualResult accrueRevolvingCardInterest(
+            Connection conn,
+            ProductContext ctx,
+            UUID cardContractId,
+            LocalDate accrualDate,
+            int daysElapsed) throws SQLException {
+        Objects.requireNonNull(accrualDate, "accrualDate");
+        if (daysElapsed <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "daysElapsed",
+                    "daysElapsed must be positive");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
+        if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Conventional CD02 card contract required");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
+        if (accrualDate.isBefore(c.starts())) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "accrualDate",
+                    "Card accrual date " + accrualDate + " precedes start date " + c.starts());
+        }
+
+        Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), cardContractId, accrualDate, "CARD_INTEREST");
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "CD02 card contract is not ACTIVE");
+        }
+        long interestPiastres = ConventionalDepositService.computeSimpleInterestActual365(
+                c.principalPiastres(), c.rate(), daysElapsed);
+        if (interestPiastres <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "interest",
+                    "Computed card interest rounds to zero piastres");
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        PostingResult posted = postJournal(conn, ctx, period, "cd02:accrue:" + cardContractId + ":" + accrualDate, "J07",
+                "CD02:ACCRUE:" + c.contractRef(),
+                List.of(
+                        PostingLine.forGl("1240", Book.CONV, c.branchId(), Side.D, interestPiastres, LineDetailRef.contract(cardContractId)),
+                        PostingLine.forGl("4010", Book.CONV, c.branchId(), Side.C, interestPiastres, LineDetailRef.contract(cardContractId))
+                ));
+        recordAccrualLog(conn, ctx, cardContractId, accrualDate, "CARD_INTEREST", interestPiastres, posted.journalId());
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET accrued_income = accrued_income + ?, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, interestPiastres);
+            ps.setObject(2, ctx.actorId());
+            ps.setObject(3, ctx.correlationId());
+            ps.setObject(4, ctx.runId());
+            ps.setObject(5, cardContractId);
+            ps.executeUpdate();
+        }
+        return new AccrualResult(cardContractId, accrualDate, "CARD_INTEREST", interestPiastres, posted.journalId(), false);
+    }
+
+    /**
+     * Issues an immutable CD02 revolving card billing statement. Replays return the stored statement row.
      */
     public RevolvingStatementView issueRevolvingStatement(
             Connection conn,
@@ -622,6 +1116,10 @@ public final class ConventionalCreditService {
             long minimumDuePiastres) throws SQLException {
         Objects.requireNonNull(statementDate, "statementDate");
         Objects.requireNonNull(dueDate, "dueDate");
+        if (minimumDuePiastres < 0 || dueDate.isBefore(statementDate)) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "minimumDuePiastres",
+                    "Nonnegative minimumDuePiastres and dueDate >= statementDate required");
+        }
         ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), true);
         if (!"CD02".equals(c.productCode()) || c.book() != Book.CONV) {
             throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
@@ -630,37 +1128,58 @@ public final class ConventionalCreditService {
         gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
 
+        Optional<RevolvingStatementView> existing = findRevolvingStatement(conn, ctx.runId(), cardContractId, statementDate);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        long openingPrin = 0L;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT closing_principal FROM products.revolving_statement
+                WHERE run = ? AND contract = ? AND statement_date < ?
+                ORDER BY statement_date DESC
+                LIMIT 1
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, cardContractId);
+            ps.setDate(3, Date.valueOf(statementDate));
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    openingPrin = rs.getLong(1);
+                }
+            }
+        }
+
+        long closingPrin = c.principalPiastres();
+        long capturesTotal = Math.max(0L, closingPrin - openingPrin);
+        long minDue = Math.min(minimumDuePiastres, closingPrin + c.accruedIncomePiastres());
         UUID stmtId = UUID.nameUUIDFromBytes(("cd02-stmt:" + ctx.runId() + ":" + cardContractId + ":" + statementDate)
                 .getBytes(StandardCharsets.UTF_8));
-        long minDue = Math.min(minimumDuePiastres, c.principalPiastres());
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO products.revolving_statement (
                     run, id, contract, statement_date, due_date, opening_principal, captures_total,
                     payments_total, closing_principal, minimum_due, status, actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?, 'ISSUED', ?, ?)
-                ON CONFLICT (run, contract, statement_date) DO NOTHING
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'ISSUED', ?, ?)
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, stmtId);
             ps.setObject(3, cardContractId);
             ps.setDate(4, Date.valueOf(statementDate));
             ps.setDate(5, Date.valueOf(dueDate));
-            ps.setLong(6, c.principalPiastres());
-            ps.setLong(7, c.principalPiastres());
-            ps.setLong(8, minDue);
-            ps.setObject(9, ctx.actorId());
-            ps.setObject(10, ctx.correlationId());
-            if (ps.executeUpdate() > 0 && minDue > 0) {
-                int nextSeq = nextInstallmentSeq(conn, ctx.runId(), cardContractId);
-                insertInstallment(conn, ctx, cardContractId, nextSeq, dueDate, minDue, 0L);
-            }
+            ps.setLong(6, openingPrin);
+            ps.setLong(7, capturesTotal);
+            ps.setLong(8, closingPrin);
+            ps.setLong(9, minDue);
+            ps.setObject(10, ctx.actorId());
+            ps.setObject(11, ctx.correlationId());
+            ps.executeUpdate();
         }
-        return new RevolvingStatementView(stmtId, cardContractId, statementDate, dueDate,
-                0L, c.principalPiastres(), 0L, c.principalPiastres(), minDue, "ISSUED");
+        return findRevolvingStatement(conn, ctx.runId(), cardContractId, statementDate).orElseThrow();
     }
 
     /**
-     * Collects CD02 revolving card payment (2010 -> 1230), reopening credit headroom ONLY for eligible principal paid.
+     * Collects CD02 revolving card payment allocating to accrued interest (1240) first,
+     * then principal (1230), reopening credit headroom ONLY for eligible principal paid (PRODUCTS.md CD02).
      */
     public ContractView collectRevolvingCardPayment(
             Connection conn,
@@ -680,37 +1199,198 @@ public final class ConventionalCreditService {
         var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
                 ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, paymentPiastres);
 
-        if (paymentPiastres > c.principalPiastres()) {
+        String effect = "cd02:pay:" + cardContractId + ":" + paymentRef;
+        Optional<Long> prior = findJournalLineAmount(conn, ctx.runId(), effect);
+        if (prior.isPresent()) {
+            if (prior.get() != paymentPiastres) {
+                throw new ProductException(ProductErrorCode.CONFLICT, ctx.correlationId(), "paymentRef",
+                        "Card payment reference already posted with amount " + prior.get());
+            }
+            return c;
+        }
+
+        long maxPayable = c.principalPiastres() + c.accruedIncomePiastres();
+        if (paymentPiastres > maxPayable) {
             throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "paymentPiastres",
-                    "Payment exceeds revolving card principal balance " + c.principalPiastres());
+                    "Payment exceeds revolving card balance (principal + accrued interest) " + maxPayable);
+        }
+
+        long toInterest = Math.min(paymentPiastres, c.accruedIncomePiastres());
+        long toPrincipal = paymentPiastres - toInterest;
+
+        List<PostingLine> lines = new ArrayList<>();
+        lines.add(PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.D, paymentPiastres));
+        if (toInterest > 0) {
+            lines.add(PostingLine.forGl("1240", Book.CONV, c.branchId(), Side.C, toInterest, LineDetailRef.contract(cardContractId)));
+        }
+        if (toPrincipal > 0) {
+            lines.add(PostingLine.forGl("1230", Book.CONV, c.branchId(), Side.C, toPrincipal, LineDetailRef.contract(cardContractId)));
         }
 
         PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
-        PostingResult posted = postJournal(conn, ctx, period, "cd02:pay:" + cardContractId + ":" + paymentRef, "J07",
-                "CD02:PAY:" + c.contractRef() + ":" + paymentRef,
-                List.of(
-                        PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.D, paymentPiastres),
-                        PostingLine.forGl("1230", Book.CONV, c.branchId(), Side.C, paymentPiastres, LineDetailRef.contract(cardContractId))
-                ));
+        PostingResult posted = postJournal(conn, ctx, period, effect, "J07",
+                "CD02:PAY:" + c.contractRef() + ":" + paymentRef, lines);
         if (!posted.idempotentReplay()) {
             gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_SERVICE_CONTRACT,
                     ProductGovernance.PURPOSE_PRODUCT_SERVICING, paymentPiastres);
-            allocateAcrossInstallments(conn, ctx, cardContractId, posted.journalId(), paymentPiastres, 0L);
             try (PreparedStatement ps = conn.prepareStatement("""
                     UPDATE products.contract
-                    SET principal = principal - ?, version = version + 1, updated_at = now(),
-                        actor = ?, correlation = ?
+                    SET principal = principal - ?, accrued_income = accrued_income - ?,
+                        version = version + 1, updated_at = now(), actor = ?, correlation = ?
                     WHERE run = ? AND id = ?
                     """)) {
-                ps.setLong(1, paymentPiastres);
-                ps.setObject(2, ctx.actorId());
-                ps.setObject(3, ctx.correlationId());
-                ps.setObject(4, ctx.runId());
-                ps.setObject(5, cardContractId);
+                ps.setLong(1, toPrincipal);
+                ps.setLong(2, toInterest);
+                ps.setObject(3, ctx.actorId());
+                ps.setObject(4, ctx.correlationId());
+                ps.setObject(5, ctx.runId());
+                ps.setObject(6, cardContractId);
                 ps.executeUpdate();
+            }
+            // Update oldest open revolving statements toward minimum due.
+            long remPay = paymentPiastres;
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT id, minimum_due, payments_total
+                    FROM products.revolving_statement
+                    WHERE run = ? AND contract = ? AND status IN ('ISSUED', 'OVERDUE')
+                    ORDER BY statement_date ASC
+                    FOR UPDATE
+                    """)) {
+                ps.setObject(1, ctx.runId());
+                ps.setObject(2, cardContractId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next() && remPay > 0) {
+                        UUID stmtId = rs.getObject("id", UUID.class);
+                        long minDue = rs.getLong("minimum_due");
+                        long paidSoFar = rs.getLong("payments_total");
+                        long newPaid = paidSoFar + remPay;
+                        String newStatus = newPaid >= minDue ? "PAID" : "ISSUED";
+                        try (PreparedStatement upd = conn.prepareStatement("""
+                                UPDATE products.revolving_statement
+                                SET payments_total = ?, status = ?, version = version + 1, updated_at = now(),
+                                    actor = ?, correlation = ?
+                                WHERE run = ? AND id = ?
+                                """)) {
+                            upd.setLong(1, newPaid);
+                            upd.setString(2, newStatus);
+                            upd.setObject(3, ctx.actorId());
+                            upd.setObject(4, ctx.correlationId());
+                            upd.setObject(5, ctx.runId());
+                            upd.setObject(6, stmtId);
+                            upd.executeUpdate();
+                        }
+                        remPay = 0;
+                    }
+                }
             }
         }
         return ProductGovernance.requireContract(conn, ctx.runId(), cardContractId, ctx.correlationId(), false);
+    }
+
+    private long sumCardCapturedAmount(Connection conn, UUID runId, UUID cardContractId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT COALESCE(SUM(l.amount), 0)
+                FROM ledger.line l
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                JOIN ledger.line_detail d ON d.run = l.run AND d.journal = l.journal AND d.seq = l.seq
+                WHERE l.run = ? AND l.book = 'CONV' AND g.code = '1230' AND l.side = 'D' AND d.contract = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, cardContractId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private long sumCardRefundedAmount(Connection conn, UUID runId, UUID cardContractId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT COALESCE(SUM(l.amount), 0)
+                FROM ledger.journal j
+                JOIN ledger.line l ON l.run = j.run AND l.journal = j.id
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                WHERE j.run = ? AND j.effect LIKE ? AND l.book = 'CONV' AND g.code = '1100' AND l.side = 'D'
+                """)) {
+            ps.setObject(1, runId);
+            ps.setString(2, "cd02:refund:" + cardContractId + ":%");
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private Optional<Long> findJournalLineAmount(Connection conn, UUID runId, String effect) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT l.amount
+                FROM ledger.journal j
+                JOIN ledger.line l ON l.run = j.run AND l.journal = j.id AND l.seq = 1
+                WHERE j.run = ? AND j.effect = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setString(2, effect);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getLong(1)) : Optional.empty();
+            }
+        }
+    }
+
+    private Optional<RevolvingHoldView> findRevolvingHold(
+            Connection conn, UUID runId, UUID contractId, String holdRef, boolean lock) throws SQLException {
+        String sql = """
+                SELECT id, contract, hold_ref, amount, captured_amount, status, expires_at
+                FROM products.revolving_hold
+                WHERE run = ? AND contract = ? AND hold_ref = ?
+                """ + (lock ? " FOR UPDATE" : "");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, contractId);
+            ps.setString(3, holdRef);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new RevolvingHoldView(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("contract", UUID.class),
+                        rs.getString("hold_ref"),
+                        rs.getLong("amount"),
+                        rs.getLong("captured_amount"),
+                        rs.getString("status"),
+                        rs.getTimestamp("expires_at").toInstant()));
+            }
+        }
+    }
+
+    private Optional<RevolvingStatementView> findRevolvingStatement(
+            Connection conn, UUID runId, UUID contractId, LocalDate statementDate) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, contract, statement_date, due_date, opening_principal, captures_total,
+                       payments_total, closing_principal, minimum_due, status
+                FROM products.revolving_statement
+                WHERE run = ? AND contract = ? AND statement_date = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, contractId);
+            ps.setDate(3, Date.valueOf(statementDate));
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new RevolvingStatementView(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("contract", UUID.class),
+                        rs.getDate("statement_date").toLocalDate(),
+                        rs.getDate("due_date").toLocalDate(),
+                        rs.getLong("opening_principal"),
+                        rs.getLong("captures_total"),
+                        rs.getLong("payments_total"),
+                        rs.getLong("closing_principal"),
+                        rs.getLong("minimum_due"),
+                        rs.getString("status")));
+            }
+        }
     }
 
     private void insertInstallment(

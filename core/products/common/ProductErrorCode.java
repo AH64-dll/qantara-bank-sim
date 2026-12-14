@@ -26,7 +26,10 @@ public enum ProductErrorCode {
     INSUFFICIENT_ALLOWANCE(422),
     INVALID_STATE(409),
     CONFLICT(409),
-    PERIOD_NOT_OPEN(409);
+    PERIOD_NOT_OPEN(409),
+    ACCOUNT_OWNER_MISMATCH(403),
+    CONSENT_REQUIRED(409),
+    HOLD_NOT_ACTIVE(409);
 
     private final int httpStatus;
 

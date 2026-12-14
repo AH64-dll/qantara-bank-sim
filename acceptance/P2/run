@@ -3,7 +3,8 @@ set -euo pipefail
 javac -version
 
 echo "P2 candidate · ORG-1 · EG04 EG12 · Finance and product governance review pending"
-sha256sum acceptance/fixtures/dual-book.json db/products/contracts/*.sql
+sha256sum acceptance/fixtures/dual-book.json db/products/contracts/*.sql core/products/common/P2_ASSUMPTIONS.md
+test -s core/products/common/P2_ASSUMPTIONS.md
 
 # 1. Isolated PostgreSQL stack with all migrations (001..061)
 source deploy/local/test-db

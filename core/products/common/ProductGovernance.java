@@ -53,13 +53,14 @@ public final class ProductGovernance {
     public static final String ACTION_ADJUST_ALLOWANCE = "APPROVE_ALLOWANCE_JOURNAL";
     public static final String ACTION_APPROVE_WRITEOFF = "APPROVE_WRITEOFF_JOURNAL";
     public static final String ACTION_RECORD_RECOVERY = "POST_RECOVERY_JOURNAL";
-    public static final String ACTION_MANAGE_EXPOSURE = "MANAGE_EXPOSURE_LIMIT";
+    public static final String ACTION_MANAGE_EXPOSURE = "APPROVE_EXPOSURE_LIMIT";
+    public static final String ACTION_APPROVE_INSIDER_EXCEPTION = "APPROVE_INSIDER_EXCEPTION";
 
     public static final String PURPOSE_PRODUCT_ORIGINATION = "PAYMENT_OPERATIONS";
     public static final String PURPOSE_PRODUCT_SERVICING = "PAYMENT_OPERATIONS";
     public static final String PURPOSE_CREDIT_RISK = "CREDIT_GOVERNANCE";
 
-    public record AccountInfo(UUID id, UUID branchId, Book book, String status, LocalDate closed) {
+    public record AccountInfo(UUID id, UUID branchId, Book book, String status, LocalDate closed, String templateCode) {
         public boolean isActive() {
             return "ACTIVE".equals(status) && closed == null;
         }
@@ -182,7 +183,8 @@ public final class ProductGovernance {
      * - Contract start date falls inside [valid_from, valid_to].
      * - All required independent reviews (RISK, FINANCE, plus SHARIA for ISL) exist as APPROVE
      *   with distinct reviewers AND have not expired at ctx.asOf().
-     * - Branch is eligible under template terms (allBranchesEligible or listed in eligibleBranchIds).
+     * - Branch is explicitly eligible under template terms (fails closed).
+     * - Bilingual disclosures (en and ar) are present in template terms.
      */
     public TemplateInfo requireEligibleTemplateForOrigination(
             Connection conn,
@@ -192,11 +194,25 @@ public final class ProductGovernance {
             Book expectedBook,
             UUID branchId,
             LocalDate startDate) throws SQLException {
+        return requireEligibleTemplateForOrigination(
+                conn, ctx, templateId, expectedProductCode, expectedBook, branchId, startDate, null);
+    }
+
+    public TemplateInfo requireEligibleTemplateForOrigination(
+            Connection conn,
+            ProductContext ctx,
+            UUID templateId,
+            String expectedProductCode,
+            Book expectedBook,
+            UUID branchId,
+            LocalDate startDate,
+            Long amountPiastres) throws SQLException {
         TemplateInfo tpl;
         try (PreparedStatement ps = conn.prepareStatement("""
                 SELECT id, code, revision, book, status, valid_from, valid_to, terms::text, rule
                 FROM products.template_version
                 WHERE run = ? AND id = ?
+                FOR SHARE
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, templateId);
@@ -257,6 +273,9 @@ public final class ProductGovernance {
                         throw new ProductException(ProductErrorCode.TEMPLATE_NOT_EFFECTIVE, ctx.correlationId(),
                                 "templateId", "Template has a REJECT review decision");
                     }
+                    if (!"APPROVE".equals(dec)) {
+                        continue;
+                    }
                     if (expTs != null && !ctx.asOf().isBefore(expTs.toInstant())) {
                         sawExpiredReview = true;
                         continue;
@@ -298,26 +317,43 @@ public final class ProductGovernance {
                             : "Template lacks distinct active EG12 RISK/FINANCE" + (expectedBook == Book.ISL ? "/SHARIA" : "") + " approvals");
         }
 
-        // Branch eligibility check from terms JSON (EG12).
+        // Branch eligibility, bilingual disclosure keys, and optional amount bounds from terms JSON (EG12).
         try {
             JsonNode terms = MAPPER.readTree(tpl.termsJson());
-            if (terms.has("allBranchesEligible") || terms.has("eligibleBranchIds")) {
-                boolean allBranches = terms.path("allBranchesEligible").asBoolean(false);
-                if (!allBranches) {
-                    boolean found = false;
-                    JsonNode arr = terms.path("eligibleBranchIds");
-                    if (arr.isArray()) {
-                        for (JsonNode n : arr) {
-                            if (branchId.toString().equals(n.asText())) {
-                                found = true;
-                                break;
-                            }
+            boolean allBranches = terms.path("allBranchesEligible").asBoolean(false);
+            if (!allBranches) {
+                boolean found = false;
+                JsonNode arr = terms.path("eligibleBranchIds");
+                if (arr.isArray()) {
+                    for (JsonNode n : arr) {
+                        if (branchId.toString().equals(n.asText())) {
+                            found = true;
+                            break;
                         }
                     }
-                    if (!found) {
-                        throw new ProductException(ProductErrorCode.BRANCH_INELIGIBLE, ctx.correlationId(), "branchId",
-                                "Branch " + branchId + " is not authorized for template " + tpl.code() + " (EG12)");
-                    }
+                }
+                if (!found) {
+                    throw new ProductException(ProductErrorCode.BRANCH_INELIGIBLE, ctx.correlationId(), "branchId",
+                            "Branch " + branchId + " is not authorized for template " + tpl.code() + " (EG12)");
+                }
+            }
+
+            JsonNode disclosures = terms.path("disclosures");
+            String enDisc = disclosures.path("en").asText("");
+            String arDisc = disclosures.path("ar").asText("");
+            if (!disclosures.isObject() || enDisc.isBlank() || arDisc.isBlank()) {
+                throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "disclosures",
+                        "Template terms must carry non-blank Arabic (ar) and English (en) disclosure keys (PRODUCTS.md)");
+            }
+
+            if (amountPiastres != null) {
+                if (terms.has("minAmountPiastres") && amountPiastres < terms.get("minAmountPiastres").asLong()) {
+                    throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                            "Amount " + amountPiastres + " is below template minimum " + terms.get("minAmountPiastres").asLong());
+                }
+                if (terms.has("maxAmountPiastres") && amountPiastres > terms.get("maxAmountPiastres").asLong()) {
+                    throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                            "Amount " + amountPiastres + " exceeds template maximum " + terms.get("maxAmountPiastres").asLong());
                 }
             }
         } catch (ProductException ex) {
@@ -333,7 +369,10 @@ public final class ProductGovernance {
     public AccountInfo requireActiveAccount(Connection conn, UUID runId, UUID accountId, Book expectedBook, UUID correlationId)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT id, branch, book, status, closed FROM accounts.account WHERE run = ? AND id = ?
+                SELECT a.id, a.branch, a.book, a.status, a.closed, t.code AS template_code
+                FROM accounts.account a
+                JOIN products.template_version t ON t.run = a.run AND t.id = a.template
+                WHERE a.run = ? AND a.id = ?
                 """)) {
             ps.setObject(1, runId);
             ps.setObject(2, accountId);
@@ -347,7 +386,8 @@ public final class ProductGovernance {
                         rs.getObject("branch", UUID.class),
                         Book.valueOf(rs.getString("book")),
                         rs.getString("status"),
-                        closed == null ? null : closed.toLocalDate());
+                        closed == null ? null : closed.toLocalDate(),
+                        rs.getString("template_code"));
                 if (!info.isActive()) {
                     throw new ProductException(ProductErrorCode.INVALID_STATE, correlationId, "accountId", "Account is not ACTIVE");
                 }
@@ -357,6 +397,66 @@ public final class ProductGovernance {
                 }
                 return info;
             }
+        }
+    }
+
+    public void requireAccountOwner(
+            Connection conn,
+            UUID runId,
+            UUID accountId,
+            UUID obligorPersonId,
+            UUID obligorCompanyId,
+            Instant asOf,
+            UUID correlationId) throws SQLException {
+        if ((obligorPersonId == null) == (obligorCompanyId == null)) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, correlationId, "obligor",
+                    "Exactly one of obligorPersonId or obligorCompanyId is required");
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1
+                FROM accounts.party_link
+                WHERE run = ? AND account = ? AND capacity = 'OWNER'
+                  AND effective <= ? AND (until IS NULL OR until > ?)
+                  AND ((?::uuid IS NOT NULL AND person = ?) OR (?::uuid IS NOT NULL AND company = ?))
+                LIMIT 1
+                """)) {
+            Timestamp ts = Timestamp.from(asOf);
+            ps.setObject(1, runId);
+            ps.setObject(2, accountId);
+            ps.setTimestamp(3, ts);
+            ps.setTimestamp(4, ts);
+            ps.setObject(5, obligorPersonId);
+            ps.setObject(6, obligorPersonId);
+            ps.setObject(7, obligorCompanyId);
+            ps.setObject(8, obligorCompanyId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new ProductException(ProductErrorCode.ACCOUNT_OWNER_MISMATCH, correlationId, "accountId",
+                            "Account " + accountId + " is not actively owned by the specified obligor");
+                }
+            }
+        }
+    }
+
+    public static void verifyReplayContractMatches(
+            ContractView existing,
+            String expectedProductCode,
+            Book expectedBook,
+            UUID expectedTemplateId,
+            UUID expectedAccountId,
+            UUID expectedObligorPersonId,
+            UUID expectedObligorCompanyId,
+            String expectedTermsDigest,
+            UUID correlationId) {
+        if (!Objects.equals(existing.productCode(), expectedProductCode)
+                || existing.book() != expectedBook
+                || !Objects.equals(existing.templateId(), expectedTemplateId)
+                || !Objects.equals(existing.accountId(), expectedAccountId)
+                || !Objects.equals(existing.obligorPersonId(), expectedObligorPersonId)
+                || !Objects.equals(existing.obligorCompanyId(), expectedObligorCompanyId)
+                || !Objects.equals(existing.termsDigest(), expectedTermsDigest)) {
+            throw new ProductException(ProductErrorCode.CONFLICT, correlationId, "contractRef",
+                    "Contract reference " + existing.contractRef() + " already exists with different parameters");
         }
     }
 
@@ -404,7 +504,8 @@ public final class ProductGovernance {
             SELECT id, run, contract_ref, template, account, book, branch, product_code,
                    obligor_person, obligor_company, principal, limit_amount, rate, basis,
                    starts, ends, state, terms_digest, accrued_income, deferred_profit,
-                   allowance_balance, written_off_principal, days_past_due, is_insider_exception, version
+                   allowance_balance, written_off_principal, days_past_due, is_insider_exception,
+                   reserved_limit, created_by, version
             FROM products.contract
             """;
 
@@ -435,6 +536,8 @@ public final class ProductGovernance {
                 rs.getLong("written_off_principal"),
                 rs.getInt("days_past_due"),
                 rs.getBoolean("is_insider_exception"),
+                rs.getLong("reserved_limit"),
+                rs.getObject("created_by", UUID.class),
                 rs.getLong("version"));
     }
 

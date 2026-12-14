@@ -32,6 +32,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import javax.sql.DataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 
 /**
  * Isolated PostgreSQL fixture support for P2 dual-book product acceptance tests.
@@ -57,6 +59,14 @@ public final class P2TestSupport {
         return new AccessService(P2TestSupport::openConnection);
     }
 
+    public static DataSource newDataSource() {
+        PGSimpleDataSource ds = new PGSimpleDataSource();
+        ds.setURL(envOr("BANK_DB_URL", "jdbc:postgresql://127.0.0.1:5432/bank"));
+        ds.setUser(envOr("BANK_DB_USER", "bank"));
+        ds.setPassword(envOr("BANK_DB_PASSWORD", "bank"));
+        return ds;
+    }
+
     private static String envOr(String key, String fallback) {
         String val = System.getenv(key);
         return (val == null || val.isBlank()) ? fallback : val;
@@ -72,9 +82,11 @@ public final class P2TestSupport {
             UUID reviewerPersonId,
             UUID opsPersonId,
             UUID opsActorId,
+            UUID opsActor2Id,
             UUID approver2PersonId,
             UUID approver2ActorId,
             UUID customerPersonId,
+            UUID customerActorId,
             UUID companyId,
             UUID convAccountId,
             UUID convZeroAccountId,
@@ -82,6 +94,7 @@ public final class P2TestSupport {
             UUID convCounterpartyAccountId,
             UUID islAccountId,
             UUID islBranchBAccountId,
+            UUID tplAc01Conv,
             UUID tplAc03,
             UUID tplAc04,
             UUID tplCr01,
@@ -126,9 +139,13 @@ public final class P2TestSupport {
         org.createCompany(conn, runId, companyId, "CR-P2-" + runId, "Sim SME Co", "ACTIVE");
 
         UUID opsActorId = UUID.randomUUID();
+        UUID opsActor2Id = UUID.randomUUID();
         UUID approver2ActorId = UUID.randomUUID();
+        UUID customerActorId = UUID.randomUUID();
         org.createActor(conn, runId, opsActorId, "oidc:p2ops:" + runId, opsPersonId, ActorKind.HUMAN, "ACTIVE");
+        org.createActor(conn, runId, opsActor2Id, "oidc:p2ops2:" + runId, opsPersonId, ActorKind.HUMAN, "ACTIVE");
         org.createActor(conn, runId, approver2ActorId, "oidc:p2ap2:" + runId, approver2PersonId, ActorKind.HUMAN, "ACTIVE");
+        org.createActor(conn, runId, customerActorId, "oidc:p2cust:" + runId, customerPersonId, ActorKind.HUMAN, "ACTIVE");
 
         ChartCatalog.seedChart(conn, runId, DAY_1.minusDays(10), systemActorId, corr);
         PeriodRecord period = PeriodService.openInitialPeriod(conn, runId, DAY_1, systemActorId, corr);
@@ -198,6 +215,33 @@ public final class P2TestSupport {
         Instant eff = DAY_1_MORNING.minusSeconds(3600);
         grantProductActions(conn, accessService, runId, opsPersonId, issuerPersonId, reviewerPersonId, eff, corr);
         grantProductActions(conn, accessService, runId, approver2PersonId, issuerPersonId, reviewerPersonId, eff, corr);
+        // Grant insider exception approval to BOTH ops and approver2 so self-approval test isolates identity separation,
+        // and grant payment transfer/reversal actions for dual-book Fixture 3 cross-book J03 testing.
+        accessService.issueRoleGrant(conn, new RoleGrantSpec(
+                runId, UUID.randomUUID(), opsPersonId, "CREDIT_AUTHORITY",
+                ProductGovernance.ACTION_APPROVE_INSIDER_EXCEPTION, ProductGovernance.PURPOSE_CREDIT_RISK, AccessPolicy.POLICY_ORG_1,
+                GrantEffect.ALLOW, ScopeKind.INSTITUTION, null, null, null,
+                null, null, false, null, eff, null, issuerPersonId, reviewerPersonId, corr, null));
+        accessService.issueRoleGrant(conn, new RoleGrantSpec(
+                runId, UUID.randomUUID(), approver2PersonId, "CREDIT_AUTHORITY",
+                ProductGovernance.ACTION_APPROVE_INSIDER_EXCEPTION, ProductGovernance.PURPOSE_CREDIT_RISK, AccessPolicy.POLICY_ORG_1,
+                GrantEffect.ALLOW, ScopeKind.INSTITUTION, null, null, null,
+                null, null, false, null, eff, null, issuerPersonId, reviewerPersonId, corr, null));
+        accessService.issueRoleGrant(conn, new RoleGrantSpec(
+                runId, UUID.randomUUID(), customerPersonId, "INDIVIDUAL_CUSTOMER",
+                "SUBMIT_TRANSFER", "CUSTOMER_PAYMENTS", AccessPolicy.POLICY_ORG_1,
+                GrantEffect.ALLOW, ScopeKind.ACCOUNT, null, null, convAccountId,
+                50_000_000L, null, false, null, eff, null, issuerPersonId, reviewerPersonId, corr, null));
+        accessService.issueRoleGrant(conn, new RoleGrantSpec(
+                runId, UUID.randomUUID(), opsPersonId, "PAYMENT_OPERATOR",
+                "REQUEST_REVERSAL", "PAYMENT_OPERATIONS", AccessPolicy.POLICY_ORG_1,
+                GrantEffect.ALLOW, ScopeKind.INSTITUTION, null, null, null,
+                null, null, false, null, eff, null, issuerPersonId, reviewerPersonId, corr, null));
+        accessService.issueRoleGrant(conn, new RoleGrantSpec(
+                runId, UUID.randomUUID(), approver2PersonId, "SETTLEMENT_REVIEWER",
+                "APPROVE_REVERSAL", "PAYMENT_OPERATIONS", AccessPolicy.POLICY_ORG_1,
+                GrantEffect.ALLOW, ScopeKind.INSTITUTION, null, null, null,
+                null, null, false, null, eff, null, issuerPersonId, reviewerPersonId, corr, null));
 
         // Seed current credit report for customerPersonId
         ExposureControlService exp = new ExposureControlService(accessService);
@@ -207,17 +251,26 @@ public final class P2TestSupport {
         conn.commit();
         return new P2Fixture(
                 runId, branchA, branchB, period.id(), systemActorId,
-                issuerPersonId, reviewerPersonId, opsPersonId, opsActorId,
-                approver2PersonId, approver2ActorId, customerPersonId, companyId,
+                issuerPersonId, reviewerPersonId, opsPersonId, opsActorId, opsActor2Id,
+                approver2PersonId, approver2ActorId, customerPersonId, customerActorId, companyId,
                 convAccountId, convZeroAccountId, convSavingsAccountId, convCounterpartyAccountId,
                 islAccountId, islBranchBAccountId,
-                tplAc03, tplAc04, tplCr01, tplCr02, tplCr03, tplCd02, tplIs01BranchA);
+                tplAc01Conv, tplAc03, tplAc04, tplCr01, tplCr02, tplCr03, tplCd02, tplIs01BranchA);
     }
 
     public static UUID seedApprovedTemplate(
             Connection conn, UUID runId, String code, Book book, String rule,
             boolean allBranches, UUID singleBranch, LocalDate validFrom, LocalDate validTo,
             Instant reviewExpires, UUID actor, UUID corr) throws SQLException {
+        return seedApprovedTemplate(
+                conn, runId, code, book, rule, allBranches, singleBranch, validFrom, validTo,
+                reviewExpires, true, actor, corr);
+    }
+
+    public static UUID seedApprovedTemplate(
+            Connection conn, UUID runId, String code, Book book, String rule,
+            boolean allBranches, UUID singleBranch, LocalDate validFrom, LocalDate validTo,
+            Instant reviewExpires, boolean includeDisclosures, UUID actor, UUID corr) throws SQLException {
         UUID id = UUID.randomUUID();
         UUID r1 = UUID.randomUUID();
         UUID r2 = UUID.randomUUID();
@@ -233,9 +286,13 @@ public final class P2TestSupport {
         org.createActor(conn, runId, r2a, "oidc:pr2:" + id, r2, ActorKind.HUMAN, "ACTIVE");
         org.createActor(conn, runId, r3a, "oidc:pr3:" + id, r3, ActorKind.HUMAN, "ACTIVE");
 
+        String disclosuresJson = includeDisclosures
+                ? ",\"disclosures\":{\"en\":\"Simulated ORG-1 " + code + " product terms (not real banking)\","
+                        + "\"ar\":\"شروط منتج " + code + " محاكاة ORG-1 (ليست معاملات مصرفية حقيقية)\"}"
+                : "";
         String termsJson = allBranches
-                ? "{\"allBranchesEligible\":true,\"currency\":\"EGP\"}"
-                : "{\"allBranchesEligible\":false,\"eligibleBranchIds\":[\"" + singleBranch + "\"],\"currency\":\"EGP\"}";
+                ? "{\"allBranchesEligible\":true,\"currency\":\"EGP\"" + disclosuresJson + "}"
+                : "{\"allBranchesEligible\":false,\"eligibleBranchIds\":[\"" + singleBranch + "\"],\"currency\":\"EGP\"" + disclosuresJson + "}";
 
         int rev = 1;
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -304,7 +361,7 @@ public final class P2TestSupport {
         }
     }
 
-    private static UUID seedAccount(
+    public static UUID seedAccount(
             Connection conn, UUID runId, UUID branchId, Book book, UUID templateId,
             String ref, UUID personId, UUID companyId, UUID actor, UUID corr) throws SQLException {
         UUID id = UUID.randomUUID();
@@ -363,6 +420,46 @@ public final class P2TestSupport {
                     pair[0], pair[1], AccessPolicy.POLICY_ORG_1,
                     GrantEffect.ALLOW, ScopeKind.INSTITUTION, null, null, null,
                     50_000_000L, null, false, null, eff, null, issuer, reviewer, corr, null));
+        }
+    }
+
+    public static UUID insertGovernanceCase(Connection conn, UUID runId, String category, UUID subjectRef, UUID ownerActorId)
+            throws SQLException {
+        UUID caseId = UUID.randomUUID();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO controls.case_record
+                    (run, id, category, subject_ref, owner, purpose, status, opened, correlation)
+                VALUES (?, ?, ?, ?, ?, 'CREDIT_GOVERNANCE', 'OPEN', ?, ?)
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, caseId);
+            ps.setString(3, category);
+            ps.setObject(4, subjectRef);
+            ps.setObject(5, ownerActorId);
+            ps.setTimestamp(6, Timestamp.from(DAY_1_MORNING));
+            ps.setObject(7, UUID.randomUUID());
+            ps.executeUpdate();
+        }
+        return caseId;
+    }
+
+    public static long bookGlBalance(Connection conn, UUID runId, Book book, String glCode, Side normalSide)
+            throws SQLException {
+        String sql = """
+                SELECT COALESCE(SUM(CASE WHEN l.side = ? THEN l.amount ELSE -l.amount END), 0)
+                FROM ledger.line l
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                WHERE l.run = ? AND l.book = ? AND g.code = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, normalSide.name());
+            ps.setObject(2, runId);
+            ps.setString(3, book.name());
+            ps.setString(4, glCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
         }
     }
 
