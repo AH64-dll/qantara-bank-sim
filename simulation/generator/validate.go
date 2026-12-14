@@ -89,11 +89,29 @@ func decodeStrictJSON(raw []byte, dst any) error {
 	return nil
 }
 
+// A caller may tighten any single ceiling without disabling the other guards.
+func bounded[T int | int64](requested, ceiling T) T {
+	if requested == 0 {
+		return ceiling
+	}
+	return min(requested, ceiling)
+}
+
 // Validate checks manifest policy/versions, role counts, strict limits, opening digest,
 // opening double-entry balance per (book, currency), funding alignment, and EG02 capital status.
 func Validate(manifestRaw, openingRaw []byte, limits Limits) (Manifest, []OpeningEntry, ValidationReport, error) {
-	if limits.MaxCommandsCeiling <= 0 {
-		limits = DefaultLimits()
+	if limits.MaxCommandsCeiling < 0 || limits.MaxStopAfterDays < 0 || limits.MaxTimeMultiplier < 0 ||
+		limits.MaxBranches < 0 || limits.MaxActors < 0 || limits.MaxEstimatedBytes < 0 {
+		return Manifest{}, nil, ValidationReport{}, fmt.Errorf("%w: negative resource limit", ErrLimitExceeded)
+	}
+	ceilings := DefaultLimits()
+	limits = Limits{
+		MaxCommandsCeiling: bounded(limits.MaxCommandsCeiling, ceilings.MaxCommandsCeiling),
+		MaxStopAfterDays:   bounded(limits.MaxStopAfterDays, ceilings.MaxStopAfterDays),
+		MaxTimeMultiplier:  bounded(limits.MaxTimeMultiplier, ceilings.MaxTimeMultiplier),
+		MaxBranches:        bounded(limits.MaxBranches, ceilings.MaxBranches),
+		MaxActors:          bounded(limits.MaxActors, ceilings.MaxActors),
+		MaxEstimatedBytes:  bounded(limits.MaxEstimatedBytes, ceilings.MaxEstimatedBytes),
 	}
 
 	m, manifestSHA, err := ParseManifest(manifestRaw)
