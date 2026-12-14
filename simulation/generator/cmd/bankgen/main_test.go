@@ -92,4 +92,27 @@ func TestBankgenCLIEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &actors); err != nil || len(actors) == 0 {
 		t.Fatalf("unexpected inspect-actors output: %s err=%v", out.String(), err)
 	}
+
+	// 6. generate -day-plan
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"generate", "-manifest", manifestPath, "-opening", openingPath, "-day-plan"}, &out, &errBuf); code != 0 {
+		t.Fatalf("day-plan exit=%d stderr=%s", code, errBuf.String())
+	}
+	var dayPlan generator.DayPlan
+	if err := json.Unmarshal(out.Bytes(), &dayPlan); err != nil || len(dayPlan.Requests) != 7 || dayPlan.Version != "1.1.0" {
+		t.Fatalf("unexpected day-plan output: %s err=%v", out.String(), err)
+	}
+	for _, badArgs := range [][]string{
+		{"generate", "-manifest", manifestPath, "-opening", openingPath, "-day-plan", "-out", fullNDJSON},
+		{"generate", "-manifest", manifestPath, "-opening", openingPath, "-day-plan", "-summary", fullSummary},
+		{"generate", "-manifest", manifestPath, "-opening", openingPath, "-day-plan", "-checkpoint-out", cpPath},
+		{"generate", "-manifest", manifestPath, "-opening", openingPath, "-day-plan", "-stop-at-ordinal", "3"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(badArgs, &out, &errBuf); code != 2 {
+			t.Fatalf("expected exit 2 for %v, got %d", badArgs, code)
+		}
+	}
 }

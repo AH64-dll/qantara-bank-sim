@@ -100,6 +100,7 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	manifestPath := fs.String("manifest", "", "path to bank.run.v1 manifest JSON (required)")
 	openingPath := fs.String("opening", "", "path to opening fixture JSON (required)")
+	dayPlan := fs.Bool("day-plan", false, "emit only the complete two-branch payroll API v1.1 plan to stdout")
 	outPath := fs.String("out", "", "path to write NDJSON command stream (default: stdout)")
 	summaryPath := fs.String("summary", "", "optional path to write run summary JSON")
 	checkpointOut := fs.String("checkpoint-out", "", "optional path to write checkpoint JSON")
@@ -111,6 +112,10 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	}
 	if *manifestPath == "" || *openingPath == "" {
 		fmt.Fprintln(stderr, "generate requires -manifest and -opening")
+		return 2
+	}
+	if *dayPlan && (*outPath != "" || *summaryPath != "" || *checkpointOut != "" || *stopAt != 0) {
+		fmt.Fprintln(stderr, "-day-plan requires a complete run and stdout only")
 		return 2
 	}
 	manifestRaw, openingRaw, err := readInputs(*manifestPath, *openingPath)
@@ -132,6 +137,17 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "generate failed: %v\n", err)
 		return 1
+	}
+	if *dayPlan {
+		plan, err := generator.PayrollDay(res)
+		if err == nil {
+			err = writeJSON(stdout, plan)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "day plan failed:", err)
+			return 1
+		}
+		return 0
 	}
 	if err := writeRunOutputs(res, *outPath, *summaryPath, *checkpointOut, stdout); err != nil {
 		fmt.Fprintf(stderr, "error writing output: %v\n", err)

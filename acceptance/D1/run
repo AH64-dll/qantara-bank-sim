@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 javac -version
+go version
+inputs=(-manifest contracts/examples/manifest.json -opening contracts/examples/opening.json)
+go run ./simulation/generator/cmd/bankgen generate "${inputs[@]}" > "$EVIDENCE/day-stream.ndjson"
+go run ./simulation/generator/cmd/bankgen generate "${inputs[@]}" -day-plan > "$EVIDENCE/day-plan.json"
+npm ci --ignore-scripts --no-audit --no-fund
+node acceptance/D1/check-plan.mjs "$EVIDENCE/day-plan.json" "$EVIDENCE/day-stream.ndjson"
+sha256sum contracts/examples/{manifest,opening}.json "$EVIDENCE/day-plan.json"
 source deploy/local/test-db
 echo "D1 candidate · ORG-1 · EG04 EG06 EG07 EG09 · Accounting review pending"
 sha256sum acceptance/fixtures/payroll.json db/payments/day/*.sql db/accounts/master/*.sql db/products/templates/*.sql
@@ -11,5 +18,6 @@ bank_stack restart
 BANK_DAY_REPLAY=yes ./gradlew test --tests 'bank.accounts.PayrollDayTest' --tests 'bank.payments.day.CashReviewRestartTest' --rerun-tasks
 python3 acceptance/junit_evidence.py after bank.accounts.PayrollDayTest bank.payments.day.CashReviewRestartTest
 test -s "$EVIDENCE/report.json"
+test -s "$EVIDENCE/plan-recovery.json"
 find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE/build.sha256"
 echo 'Verified payroll balances, approval recovery, reversal, capture and distinct instruction'

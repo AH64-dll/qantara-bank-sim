@@ -32,7 +32,7 @@ import java.util.UUID;
 final class AccountsTestSupport {
 
     static final LocalDate BUSINESS_DATE = LocalDate.of(2026, 3, 1);
-    static final Instant BASE_INSTANT = Instant.parse("2026-03-01T08:00:00Z");
+    static final Instant BASE_INSTANT = Instant.parse("2026-03-01T05:00:00Z");
     static final String SAMPLE_DIGEST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     private AccountsTestSupport() {}
