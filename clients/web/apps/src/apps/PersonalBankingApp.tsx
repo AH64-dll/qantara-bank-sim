@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { sumPiastres } from "@shared/money.js";
 import { useP3 } from "../P3Context.js";
+import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api, type P3Receipt } from "../p3api.js";
 import { AmountInput, Bidi, Money, ReceiptPanel, StatusChip } from "../P3Shell.js";
 
@@ -15,6 +17,7 @@ export function PersonalBankingApp() {
   const [complaintText, setComplaintText] = useState("Disputed recurring debit / مراجعة خصم متكرر");
   const [newAcctDivision, setNewAcctDivision] = useState<"CONV" | "ISL">("ISL");
   const [consentChecked, setConsentChecked] = useState(true);
+  const [sortAsc, setSortAsc] = useState(false);
 
   if (!session) {
     return (
@@ -30,9 +33,21 @@ export function PersonalBankingApp() {
   }
 
   const empAccount = overview?.positions["acct-emp-01"];
-  const empEntries = (overview?.entries ?? []).filter((e) => e.accountId === "acct-emp-01");
+  const rawEmpEntries = (overview?.entries ?? []).filter((e) => e.accountId === "acct-emp-01");
+  const empEntries = sortAsc
+    ? [...rawEmpEntries].sort((a, b) => Number(BigInt(a.amountPiastres) - BigInt(b.amountPiastres)))
+    : rawEmpEntries;
+  const netEntriesPiastres = sumPiastres(
+    rawEmpEntries.map((e) => (e.side === "D" ? `-${e.amountPiastres}` : e.amountPiastres))
+  ).toString();
   const convLoan = overview?.financing.find((f) => f.division === "CONV");
   const islMurabaha = overview?.financing.find((f) => f.division === "ISL");
+
+  const rotateTransferKey = () => {
+    const next = transferSeq + 1;
+    setTransferSeq(next);
+    setTransferClientKey(`cli-r03-${Date.now()}-${next}`);
+  };
 
   const handleOpenAccount = async () => {
     const res = await p3Api.openRetailAccount(newAcctDivision, consentChecked);
@@ -41,20 +56,22 @@ export function PersonalBankingApp() {
       setActionAlert(`${res.data.application.applicationId}: ${t("r01.statusPending")}`);
       announce(t("r01.statusPending"));
     } else {
-      setActionAlert(locale === "ar" ? (res.error?.messageAr ?? "فشل") : (res.error?.messageEn ?? "Failed"));
+      setActionAlert(locale === "ar" ? (res.error?.messageAr ?? t("err.generic")) : (res.error?.messageEn ?? t("err.generic")));
     }
   };
 
   const handleTransfer = async () => {
     if (!transferPiastres) return;
+    const activeKey = transferClientKey;
+    rotateTransferKey();
     const res = await p3Api.postTransfer(
       {
-        clientInstructionId: transferClientKey,
+        clientInstructionId: activeKey,
         debitAccountId: "acct-emp-01",
         creditAccountId: destinationAcct,
         amountPiastres: transferPiastres
       },
-      `idem-${transferClientKey}`
+      `idem-${activeKey}`
     );
     if (res.ok && res.data) {
       setTransferReceipt(res.data.receipt);
@@ -103,9 +120,7 @@ export function PersonalBankingApp() {
     const res = await p3Api.requestFinancingQuote(contractId);
     if (res.ok && res.data) {
       await refreshState();
-      setActionAlert(
-        `${res.data.financing.contractId}: ${res.data.financing.settlementQuote?.quoteId ?? ""}`
-      );
+      setActionAlert(`${res.data.financing.contractId}: ${res.data.financing.settlementQuote?.quoteId ?? ""}`);
     }
   };
 
@@ -130,6 +145,15 @@ export function PersonalBankingApp() {
     if (res.ok) await refreshState();
   };
 
+  const islSchedule = islMurabaha
+    ? Array.from({ length: islMurabaha.installmentsTotal }, (_, idx) => ({
+        no: idx + 1,
+        dueDate: `2026-${String(((idx + 4) % 12) + 1).padStart(2, "0")}-01`,
+        amountPiastres: islMurabaha.installmentAmountPiastres,
+        paid: idx < islMurabaha.installmentsPaid
+      }))
+    : [];
+
   return (
     <div className="stack-md" data-testid="personal-banking-app">
       {actionAlert && (
@@ -148,7 +172,7 @@ export function PersonalBankingApp() {
               </h2>
               <div>
                 <strong>{locale === "ar" ? empAccount.labelAr : empAccount.labelEn}</strong> ·{" "}
-                <Bidi mono>{empAccount.maskedId}</Bidi> · <Bidi mono>{empAccount.division}</Bidi>
+                <Bidi mono>{`${empAccount.maskedId} · ${empAccount.division}`}</Bidi>
               </div>
             </div>
             <button type="button" className="btn no-print" onClick={() => window.print()} data-testid="r02-print-statement-btn">
@@ -184,6 +208,9 @@ export function PersonalBankingApp() {
             <span>
               {t("statement.cutoff")}: <Bidi mono>{overview?.closeSnapshot.periodId ?? "CUTOFF-P3"}</Bidi>
             </span>
+            <button type="button" className="btn no-print" onClick={() => setSortAsc((v) => !v)} data-testid="r02-sort-amount-btn">
+              {t("statement.sortAmount")}
+            </button>
           </div>
 
           <div className="table-wrap">
@@ -192,13 +219,13 @@ export function PersonalBankingApp() {
                 <tr>
                   <th>{t("receipt.reference")}</th>
                   <th>{t("receipt.businessDate")}</th>
-                  <th>{t("receipt.amount")}</th>
-                  <th>{t("receipt.division")}</th>
+                  <th aria-sort={sortAsc ? "ascending" : "none"}>{t("receipt.amount")}</th>
+                  <th>{t("statement.descriptionCol")}</th>
                 </tr>
               </thead>
               <tbody>
                 {empEntries.map((entry) => (
-                  <tr key={entry.entryId}>
+                  <tr key={entry.entryId} data-amount-piastres={entry.side === "D" ? `-${entry.amountPiastres}` : entry.amountPiastres}>
                     <td>
                       <Bidi mono>{entry.postingId}</Bidi>
                     </td>
@@ -212,6 +239,14 @@ export function PersonalBankingApp() {
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr>
+                  <th colSpan={2}>{t("account.runningTotal")}</th>
+                  <th colSpan={2} data-testid="r02-entries-net-total" data-piastres={netEntriesPiastres}>
+                    <Money piastres={netEntriesPiastres} />
+                  </th>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>
@@ -229,17 +264,18 @@ export function PersonalBankingApp() {
               <p>{t("r06.convSummary")}</p>
               <div className="stack-sm">
                 <div>
-                  Principal: <Money piastres={convLoan.principalOrCostPiastres} />
+                  {t("r06.principalLabel")}: <Money piastres={convLoan.principalOrCostPiastres} />
                 </div>
                 <div>
-                  Accrued ({convLoan.daysElapsed}d @ 10% actual/365): <Money piastres={convLoan.accruedOrProfitPiastres} />
+                  {t("r06.accruedLabel")}: <Money piastres={convLoan.accruedOrProfitPiastres} />
                 </div>
                 <div data-testid="r06-conv-total">
-                  Total obligation: <Money piastres={convLoan.totalObligationPiastres} />
+                  {t("r06.totalObligationLabel")}: <Money piastres={convLoan.totalObligationPiastres} />
                 </div>
                 {convLoan.settlementQuote && (
-                  <div className="alert alert--info" data-testid="r06-conv-quote">
-                    <Bidi mono>{convLoan.settlementQuote.quoteId}</Bidi>:{" "}
+                  <div className="alert alert--info alert--inline" data-testid="r06-conv-quote">
+                    <Bidi mono>{convLoan.settlementQuote.quoteId}</Bidi>
+                    <span>·</span>
                     <Money piastres={convLoan.settlementQuote.payoffPiastres} />
                   </div>
                 )}
@@ -262,19 +298,20 @@ export function PersonalBankingApp() {
               <p>{t("r06.islSummary")}</p>
               <div className="stack-sm">
                 <div>
-                  Asset Cost Basis: <Money piastres={islMurabaha.remainingCostBasisPiastres} /> (Possession:{" "}
-                  <Bidi mono>{String(islMurabaha.possessionEvidenced)}</Bidi>)
+                  {t("r06.assetCostLabel")}: <Money piastres={islMurabaha.remainingCostBasisPiastres} /> ({t("r06.possessionLabel")}:{" "}
+                  <strong>{p3BoolLabel(locale, islMurabaha.possessionEvidenced)}</strong>)
                 </div>
                 <div>
-                  Deferred Sale Profit Remaining: <Money piastres={islMurabaha.deferredProfitRemainingPiastres} />
+                  {t("r06.deferredProfitLabel")}: <Money piastres={islMurabaha.deferredProfitRemainingPiastres} />
                 </div>
                 <div data-testid="r06-isl-gross">
-                  Gross Contractual Installments Outstanding:{" "}
-                  <Money piastres={islMurabaha.grossOutstandingPiastres} />
+                  {t("r06.grossOutstandingLabel")}: <Money piastres={islMurabaha.grossOutstandingPiastres} />
                 </div>
+                <div style={{ fontSize: "0.8125rem", color: "var(--brand-primary)" }}>{t("r06.rateShockInvariant")}</div>
                 {islMurabaha.settlementQuote && (
-                  <div className="alert alert--info" data-testid="r06-isl-quote">
-                    <Bidi mono>{islMurabaha.settlementQuote.quoteId}</Bidi>:{" "}
+                  <div className="alert alert--info alert--inline" data-testid="r06-isl-quote">
+                    <Bidi mono>{islMurabaha.settlementQuote.quoteId}</Bidi>
+                    <span>·</span>
                     <Money piastres={islMurabaha.settlementQuote.payoffPiastres} />
                   </div>
                 )}
@@ -291,6 +328,38 @@ export function PersonalBankingApp() {
             </article>
           )}
         </div>
+
+        {islSchedule.length > 0 && (
+          <div className="table-wrap" data-testid="r06-isl-schedule">
+            <h3 style={{ margin: "0 0 0.4rem 0", fontSize: "0.95rem" }}>{t("r06.scheduleHeading")}</h3>
+            <table className="ops-table">
+              <thead>
+                <tr>
+                  <th>{t("table.installmentNo")}</th>
+                  <th>{t("table.dueDate")}</th>
+                  <th>{t("receipt.amount")}</th>
+                  <th>{t("table.status")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {islSchedule.slice(0, 4).map((row) => (
+                  <tr key={row.no}>
+                    <td>
+                      <Bidi mono>{`#${row.no} / ${islSchedule.length}`}</Bidi>
+                    </td>
+                    <td>
+                      <Bidi mono>{row.dueDate}</Bidi>
+                    </td>
+                    <td>
+                      <Money piastres={row.amountPiastres} />
+                    </td>
+                    <td>{p3StatusLabel(locale, row.paid ? "SETTLED" : "SCHEDULED")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* R03 Transfers */}
@@ -317,12 +386,6 @@ export function PersonalBankingApp() {
             onChange={(raw, res) => {
               setTransferAmountRaw(raw);
               setTransferPiastres(res.ok ? res.piastres : null);
-              if (transferReceipt) {
-                const next = transferSeq + 1;
-                setTransferSeq(next);
-                setTransferClientKey(`cli-r03-${Date.now()}-${next}`);
-                setTransferReceipt(null);
-              }
             }}
             testId="r03-amount-input"
           />
@@ -359,7 +422,7 @@ export function PersonalBankingApp() {
                   {locale === "ar" ? bill.supplierNameAr : bill.supplierNameEn} · <Bidi mono>{bill.billId}</Bidi>
                 </span>
                 <span className={`status-badge status-badge--${bill.status === "FAILED" ? "REJECTED" : "SETTLED"}`}>
-                  {bill.status}
+                  {p3StatusLabel(locale, bill.status)}
                 </span>
               </div>
               <div className="cluster">
@@ -386,19 +449,25 @@ export function PersonalBankingApp() {
           {overview?.card && (
             <div className="stack-sm">
               <div>
-                <Bidi mono>{overview.card.maskedPan}</Bidi> · Frozen:{" "}
-                <strong data-testid="r05-frozen-state">{String(overview.card.frozen)}</strong>
+                <Bidi mono>{overview.card.maskedPan}</Bidi> · {t("r05.frozenLabel")}:{" "}
+                <strong data-testid="r05-frozen-state" data-frozen={String(overview.card.frozen)}>
+                  {p3BoolLabel(locale, overview.card.frozen)}
+                </strong>
               </div>
               <div>
-                {t("r05.holdBreakdown")}: Auth <Money piastres={overview.card.authorizedPiastres} /> · Captured{" "}
-                <Money piastres={overview.card.capturedPiastres} /> · Released <Money piastres={overview.card.releasedPiastres} /> ·
-                Refunded <Money piastres={overview.card.refundedPiastres} /> · Net{" "}
+                {t("r05.holdBreakdown")}: {t("r05.authorizedLabel")} <Money piastres={overview.card.authorizedPiastres} /> ·{" "}
+                {t("r05.capturedLabel")} <Money piastres={overview.card.capturedPiastres} /> ·{" "}
+                {t("r05.releasedLabel")} <Money piastres={overview.card.releasedPiastres} /> ·{" "}
+                {t("r05.refundedLabel")} <Money piastres={overview.card.refundedPiastres} /> ·{" "}
+                {t("r05.netLabel")}{" "}
                 <strong data-testid="r05-net-debit">
                   <Money piastres={overview.card.netDebitPiastres} />
                 </strong>
               </div>
               <div data-testid="r05-dispute-status">
-                Dispute: <Bidi mono>{overview.card.disputeId ?? "NONE"}</Bidi> (<Bidi mono>{overview.card.disputeStatus}</Bidi>)
+                {t("r05.disputeLabel")}:{" "}
+                <Bidi mono>{overview.card.disputeId ?? p3TranslateSafe(locale, "NONE")}</Bidi> (
+                {p3StatusLabel(locale, overview.card.disputeStatus)})
               </div>
               <div className="cluster">
                 <button type="button" className="btn" onClick={() => void handleCardAction("TOGGLE_FREEZE")} data-testid="r05-freeze-btn">
@@ -470,11 +539,13 @@ export function PersonalBankingApp() {
           {(overview?.complaints ?? []).map((c) => (
             <div key={c.complaintId} className="metric-box" data-testid={`r07-item-${c.complaintId}`}>
               <div>
-                <Bidi mono>{c.complaintId}</Bidi> · <StatusChip status={c.status === "ESCALATED" || c.status === "OBJECTED_SECOND_REVIEW" ? "POSTED" : "PENDING"} />
+                <Bidi mono>{c.complaintId}</Bidi> ·{" "}
+                <StatusChip status={c.status === "ESCALATED" || c.status === "OBJECTED_SECOND_REVIEW" ? "POSTED" : "PENDING"} />{" "}
+                <span>({p3StatusLabel(locale, c.status)})</span>
               </div>
-              <div>{c.customerSafeNote}</div>
+              <div>{locale === "ar" ? c.customerSafeNoteAr : c.customerSafeNoteEn}</div>
               <div style={{ fontSize: "0.75rem" }}>
-                SLA: <Bidi mono>{c.referenceSlaDays}d / {c.responseSlaDays}d / {c.objectionSlaDays}d</Bidi>
+                {t("r07.slaLabel")}: <Bidi mono>{`${c.referenceSlaDays} / ${c.responseSlaDays} / ${c.objectionSlaDays}`}</Bidi>
               </div>
               {c.status !== "OBJECTED_SECOND_REVIEW" && c.status !== "ESCALATED" && (
                 <button
@@ -493,4 +564,8 @@ export function PersonalBankingApp() {
       </div>
     </div>
   );
+}
+
+function p3TranslateSafe(locale: "en" | "ar", code: string): string {
+  return p3StatusLabel(locale, code);
 }

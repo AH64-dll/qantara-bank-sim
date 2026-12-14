@@ -29,7 +29,7 @@ function DesktopRouter() {
   return (
     <P3Shell
       appTitle={title}
-      shellLabel="Desktop Shell (Linux x86-64 / Tauri v2)"
+      shellLabel={t("nav.desktopShell")}
       navItems={navItems}
       activeNav={workspace}
       onSelectNav={(id) => setWorkspace(id as DesktopWorkspace)}

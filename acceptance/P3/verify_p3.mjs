@@ -26,7 +26,10 @@ const report = {
   packagingTargets: {
     "web-apps": { status: "VERIFIED", platform: "Chromium Linux x86-64" },
     "desktop-web-bundle": { status: "VERIFIED", platform: "Chromium 1440x900 & 1280x800" },
-    "desktop-native-rust-shell-linux-x86_64": { status: "VERIFIED", binary: "clients/desktop/build/bundle/qantara-desktop-linux-x86_64/bin/qantara-desktop" },
+    "desktop-native-rust-shell-linux-x86_64": {
+      status: "VERIFIED",
+      binary: "clients/desktop/build/bundle/qantara-desktop-linux-x86_64/bin/qantara-desktop"
+    },
     "kiosk-atm": { status: "VERIFIED", platform: "Chromium 1024x768" },
     "mobile-web-preview": { status: "VERIFIED", platform: "Chromium 390x844 / 320x568 / 820x1180 / 1024x768" },
     "tauri-webkit2gtk-linux": { status: "UNPROVISIONED_ON_HOST", reason: "webkit2gtk-4.1 and gtk+-3.0 headers absent on host" },
@@ -39,71 +42,75 @@ const report = {
   passed: false
 };
 
+async function newCheckedPage(ctx) {
+  const page = await ctx.newPage();
+  page.on("pageerror", (err) => {
+    throw err;
+  });
+  return page;
+}
+
 async function assertAccessibleAndBilingual(page, label, expectedLocale, opts = {}) {
   const minTouch = opts.minTouchPx ?? 44;
   const allowNoNav = opts.noNav ?? false;
-  const checkSkipTab = opts.checkSkipTab ?? false;
 
-  if (checkSkipTab) {
-    await page.keyboard.press("Tab");
-    const focusedTestId = await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
-    assert.equal(focusedTestId, "skip-link", `${label}: first Tab focus must land on skip-link (got ${focusedTestId})`);
-  }
+  const audit = await page.evaluate(
+    ({ minTouch, allowNoNav }) => {
+      const html = document.documentElement;
+      const h1Count = document.querySelectorAll("h1").length;
+      const hasHeader = Boolean(document.querySelector("header"));
+      const hasMain = Boolean(document.querySelector("main#main-content"));
+      const hasFooter = Boolean(document.querySelector("footer"));
+      const hasNav = Boolean(document.querySelector("nav"));
+      const envBannerVisible = Boolean(document.querySelector('[data-testid="environment-banner"]'));
+      const bdiCount = document.querySelectorAll("bdi[dir='ltr']").length;
+      const scrollOverflowPx = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const localStorageKeys = window.localStorage.length;
+      const sessionStorageKeys = window.sessionStorage.length;
 
-  const audit = await page.evaluate(({ minTouch, allowNoNav }) => {
-    const html = document.documentElement;
-    const h1Count = document.querySelectorAll("h1").length;
-    const hasHeader = Boolean(document.querySelector("header"));
-    const hasMain = Boolean(document.querySelector("main#main-content"));
-    const hasFooter = Boolean(document.querySelector("footer"));
-    const hasNav = Boolean(document.querySelector("nav"));
-    const envBannerVisible = Boolean(document.querySelector('[data-testid="environment-banner"]'));
-    const bdiCount = document.querySelectorAll("bdi[dir='ltr']").length;
-    const scrollOverflowPx = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-    const localStorageKeys = window.localStorage.length;
-    const sessionStorageKeys = window.sessionStorage.length;
-
-    const smallControls = [];
-    const unlabeledControls = [];
-    for (const el of document.querySelectorAll("button, a.btn, input, select")) {
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      if (rect.height < minTouch - 0.5 || rect.width < minTouch - 0.5) {
-        smallControls.push({ tag: el.tagName, testid: el.getAttribute("data-testid"), w: rect.width, h: rect.height });
+      const smallControls = [];
+      const unlabeledControls = [];
+      for (const el of document.querySelectorAll("button, a.btn, input, select")) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.height < minTouch - 0.5 || rect.width < minTouch - 0.5) {
+          smallControls.push({ tag: el.tagName, testid: el.getAttribute("data-testid"), w: rect.width, h: rect.height });
+        }
+        const text = (el.textContent || "").trim();
+        const aria = (el.getAttribute("aria-label") || "").trim();
+        const id = el.getAttribute("id");
+        const hasLabel = id ? Boolean(document.querySelector(`label[for="${CSS.escape(id)}"]`)) : false;
+        if (el.tagName === "BUTTON" && !text && !aria) {
+          unlabeledControls.push(el.getAttribute("data-testid") || el.outerHTML.slice(0, 60));
+        } else if ((el.tagName === "INPUT" || el.tagName === "SELECT") && !hasLabel && !aria && el.getAttribute("type") !== "checkbox") {
+          unlabeledControls.push(el.getAttribute("data-testid") || el.getAttribute("id"));
+        }
       }
-      const text = (el.textContent || "").trim();
-      const aria = (el.getAttribute("aria-label") || "").trim();
-      const id = el.getAttribute("id");
-      const hasLabel = id ? Boolean(document.querySelector(`label[for="${CSS.escape(id)}"]`)) : false;
-      if (el.tagName === "BUTTON" && !text && !aria) {
-        unlabeledControls.push(el.getAttribute("data-testid") || el.outerHTML.slice(0, 60));
-      } else if ((el.tagName === "INPUT" || el.tagName === "SELECT") && !hasLabel && !aria && el.getAttribute("type") !== "checkbox") {
-        unlabeledControls.push(el.getAttribute("data-testid") || el.getAttribute("id"));
-      }
-    }
 
-    return {
-      dir: html.dir,
-      lang: html.lang,
-      h1Count,
-      hasHeader,
-      hasMain,
-      hasFooter,
-      hasNav: allowNoNav ? true : hasNav,
-      envBannerVisible,
-      bdiCount,
-      scrollOverflowPx,
-      localStorageKeys,
-      sessionStorageKeys,
-      smallControls,
-      unlabeledControls
-    };
-  }, { minTouch, allowNoNav });
+      return {
+        dir: html.dir,
+        lang: html.lang,
+        h1Count,
+        hasHeader,
+        hasMain,
+        hasFooter,
+        hasNav: allowNoNav ? true : hasNav,
+        envBannerVisible,
+        bdiCount,
+        scrollOverflowPx,
+        localStorageKeys,
+        sessionStorageKeys,
+        smallControls,
+        unlabeledControls
+      };
+    },
+    { minTouch, allowNoNav }
+  );
 
   assert.equal(audit.dir, expectedLocale === "ar" ? "rtl" : "ltr", `${label}: bad dir`);
   assert.equal(audit.lang, expectedLocale === "ar" ? "ar-EG" : "en", `${label}: bad lang`);
   assert.equal(audit.h1Count, 1, `${label}: expected exactly 1 h1`);
-  assert.ok(audit.hasHeader && audit.hasMain && audit.hasFooter && audit.hasNav, `${label}: missing semantic landmarks ${JSON.stringify(audit)}`);
+  assert.ok(audit.hasHeader && audit.hasMain && audit.hasFooter && audit.hasNav, `${label}: missing semantic landmarks`);
   assert.equal(audit.envBannerVisible, true, `${label}: EG01 banner missing`);
   assert.ok(audit.bdiCount >= 1, `${label}: expected <bdi dir='ltr'> directional isolation elements`);
   assert.ok(audit.scrollOverflowPx <= 1, `${label}: horizontal overflow detected (${audit.scrollOverflowPx}px)`);
@@ -147,14 +154,6 @@ async function exportPdf(page, filename, locale, requiredTokens = []) {
   verifyPdfFile(outPath, locale, requiredTokens);
 }
 
-async function newCheckedPage(ctx) {
-  const page = await ctx.newPage();
-  page.on("pageerror", (err) => {
-    throw err;
-  });
-  return page;
-}
-
 async function resetServer(baseUrl, mode) {
   const resp = await fetch(`${baseUrl}/api/v1/test/reset`, {
     method: "POST",
@@ -168,19 +167,17 @@ async function main() {
   const { server: apiServer, port: apiPort } = await startAuthoritativeServer(0);
   const baseUrl = `http://127.0.0.1:${apiPort}`;
 
-  // Launch compiled Rust desktop host binary on loopback pointing at our authoritative server
   const desktopBin = path.join(ROOT, "clients/desktop/build/bundle/qantara-desktop-linux-x86_64/bin/qantara-desktop");
   const desktopWww = path.join(ROOT, "clients/desktop/build/bundle/qantara-desktop-linux-x86_64/share/www");
   const selfCheck = spawnSync(desktopBin, ["--bundle-dir", desktopWww, "--self-check"], { encoding: "utf8" });
   assert.equal(selfCheck.status, 0, selfCheck.stderr);
-  const selfCheckJson = JSON.parse(selfCheck.stdout.trim());
-  assert.equal(selfCheckJson.loopbackOnly, true);
+  assert.equal(JSON.parse(selfCheck.stdout.trim()).loopbackOnly, true);
 
-  const desktopProc = spawn(desktopBin, [
-    "--bundle-dir", desktopWww,
-    "--listen", "127.0.0.1:0",
-    "--api-upstream", `127.0.0.1:${apiPort}`
-  ], { stdio: ["ignore", "pipe", "pipe"] });
+  const desktopProc = spawn(
+    desktopBin,
+    ["--bundle-dir", desktopWww, "--listen", "127.0.0.1:0", "--api-upstream", `127.0.0.1:${apiPort}`],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
 
   const desktopUrl = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Timed out waiting for qantara-desktop")), 8000);
@@ -193,7 +190,6 @@ async function main() {
     });
   });
 
-  // Verify desktop shell security headers
   const desktopHeadRes = await fetch(desktopUrl);
   assert.equal(desktopHeadRes.status, 200);
   assert.equal(desktopHeadRes.headers.get("x-content-type-options"), "nosniff");
@@ -204,7 +200,7 @@ async function main() {
 
   try {
     // =========================================================================
-    // SCENARIO 1: CHANNELS.md #1 (Cross-channel payroll + fault reconnect + shortage)
+    // SCENARIO 1: CHANNELS.md #1 (AR Desktop Teller -> EN Corp Web -> AR Mobile Approver + Fault -> EN Emp Mobile -> Branch B Shortage)
     // =========================================================================
     await resetServer(baseUrl, "branch-payroll");
 
@@ -213,12 +209,13 @@ async function main() {
     const desktopPage = await newCheckedPage(desktopCtx);
     await desktopPage.goto(`${desktopUrl}/?workspace=teller&lang=ar`);
     await desktopPage.keyboard.press("Tab");
-    const firstFocused = await desktopPage.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
-    assert.equal(firstFocused, "skip-link", `First Tab from page load must land on skip-link (got ${firstFocused})`);
+    assert.equal(await desktopPage.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? ""), "skip-link");
     await desktopPage.getByTestId("teller-signin-a").click();
     await desktopPage.getByTestId("teller-open-shift-btn").click();
     await desktopPage.getByTestId("teller-amount-input").fill("١٠٬٠٠٠٫٠٠");
-    await desktopPage.waitForFunction(() => document.querySelector('[data-testid="teller-amount-input-normalized"]')?.getAttribute("data-piastres") === "1000000");
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="teller-amount-input-normalized"]')?.getAttribute("data-piastres") === "1000000"
+    );
     await desktopPage.getByTestId("teller-deposit-btn").click();
     await desktopPage.getByTestId("teller-receipt").waitFor();
     await assertAccessibleAndBilingual(desktopPage, "desktop-teller-a-ar", "ar");
@@ -235,12 +232,11 @@ async function main() {
     await prepPage.getByTestId("c02-batch-id").waitFor();
     await prepPage.getByTestId("c02-self-approve-btn").click();
     await prepPage.getByTestId("c02-error-alert").waitFor();
-    const selfErr = await prepPage.getByTestId("c02-error-alert").textContent();
-    assert.ok(selfErr.includes("Another authorized person must approve this payment."));
+    assert.ok((await prepPage.getByTestId("c02-error-alert").textContent()).includes("Another authorized person must approve this payment."));
     await assertAccessibleAndBilingual(prepPage, "web-corporate-prep-en", "en");
     await prepCtx.close();
 
-    // 1C. Arabic Mobile Corporate Approver: mid-review locale toggle + focus/note preservation + narrow 320px + 1.3x scale + drop fault & authoritative reconnect
+    // 1C. Arabic Mobile Corporate Approver: mid-review Alt+L toggle + 320px/1.3x + 504 fault & authoritative reconnect (zero duplicate resend btn)
     const mobileApproveCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mobApprovePage = await newCheckedPage(mobileApproveCtx);
     await mobApprovePage.goto(`${baseUrl}/mobile/?mode=corporate&platform=android&lang=ar`);
@@ -253,8 +249,7 @@ async function main() {
     await mobApprovePage.getByTestId("c02-note-input").fill("Reviewed batch 3000 - ARABIC-CHECK");
     await mobApprovePage.keyboard.press("Alt+L");
     await mobApprovePage.waitForFunction(() => document.documentElement.dir === "ltr");
-    const afterFocused = await mobApprovePage.evaluate(() => document.activeElement?.getAttribute("data-testid"));
-    assert.equal(afterFocused, "c02-note-input", "Focus must remain on review note input across Alt+L switch");
+    assert.equal(await mobApprovePage.evaluate(() => document.activeElement?.getAttribute("data-testid")), "c02-note-input");
     assert.equal(await mobApprovePage.getByTestId("c02-note-input").inputValue(), "Reviewed batch 3000 - ARABIC-CHECK");
     assert.equal((await mobApprovePage.getByTestId("c02-idempotency-key").textContent()).trim(), beforeIdem);
     assert.equal((await mobApprovePage.getByTestId("c02-client-inst-id").textContent()).trim(), beforeClientInst);
@@ -264,7 +259,6 @@ async function main() {
     await mobApprovePage.screenshot({ path: path.join(PHOTOS_DIR, "mobile-corporate-approval-ar.png"), fullPage: true });
     await assertAccessibleAndBilingual(mobApprovePage, "mobile-corp-approve-ar-390", "ar");
 
-    // 320px minimum reflow check + 1.3x large scale check
     await mobApprovePage.setViewportSize({ width: 320, height: 568 });
     await mobApprovePage.getByTestId("scale-toggle").click();
     await mobApprovePage.waitForFunction(() => document.documentElement.dataset.textScale === "large");
@@ -272,12 +266,12 @@ async function main() {
     await mobApprovePage.getByTestId("scale-toggle").click();
     await mobApprovePage.setViewportSize({ width: 390, height: 844 });
 
-    // Fault inject response drop AFTER server commits, then recover cleanly via authoritative status lookup
     await mobApprovePage.getByTestId("c02-fault-arm-btn").click();
     await mobApprovePage.getByTestId("c02-fault-armed-status").waitFor();
     await mobApprovePage.getByTestId("c02-approve-btn").click();
     await mobApprovePage.getByTestId("c02-reconnect-panel").waitFor();
-    assert.equal(await mobApprovePage.getByTestId("c02-approve-btn").isDisabled(), true, "Duplicate approve button must be disabled while status is UNKNOWN");
+    assert.equal(await mobApprovePage.getByTestId("c02-reconnect-panel-retry-btn").count(), 0, "Never render duplicate payment button during UNKNOWN");
+    assert.equal(await mobApprovePage.getByTestId("c02-approve-btn").isDisabled(), true);
     await mobApprovePage.getByTestId("c02-reconnect-panel-check-btn").click();
     await mobApprovePage.getByTestId("c02-receipt").waitFor();
     const arReceiptRef = (await mobApprovePage.getByTestId("c02-receipt-posting-ref").textContent()).trim();
@@ -286,7 +280,6 @@ async function main() {
     await mobApprovePage.getByTestId("locale-toggle").click();
     await exportPdf(mobApprovePage, "payroll-receipt-en.pdf", "en", [arReceiptRef, "3,000.00", "ORG-1"]);
 
-    // Also test corporate C01, C03, C04 (over-limit block)
     await mobApprovePage.getByTestId("c01-propose-btn").click();
     await mobApprovePage.getByTestId("c03-submit-btn").click();
     await mobApprovePage.getByTestId("c03-export-btn").click();
@@ -295,20 +288,33 @@ async function main() {
     await mobApprovePage.getByTestId("c04-draw-btn").click();
     await mobApprovePage.getByTestId("c02-error-alert").waitFor();
     assert.ok((await mobApprovePage.getByTestId("c02-error-alert").textContent()).includes("OVER_LIMIT"));
+
+    // Assert corporate session EG07 isolation + exact 7,000.00 EGP balance
+    const corpState = await (await mobApprovePage.request.get(`${baseUrl}/api/v1/p3/state`)).json();
+    assert.equal(corpState.positions["acct-corp-01"].availablePiastres, "700000");
+    assert.equal(corpState.positions["acct-emp-01"], undefined, "EG07: corp session must not receive customer retail account");
     await mobileApproveCtx.close();
 
-    // 1D. English Employee Mobile (R01-R07) verifies 3,000.00 balance & R01/R03/R04/R05/R07 + statement PDF
+    // 1D. English Employee Mobile (R01-R07) verifies 3,000.00 balance & R02 net ledger reconciliation + EG07 data isolation
     const empMobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const empMobPage = await newCheckedPage(empMobCtx);
     await empMobPage.goto(`${baseUrl}/mobile/?mode=personal&platform=ios&lang=en`);
     await empMobPage.getByTestId("login-emp-01").click();
     await empMobPage.getByTestId("r02-available-balance").waitFor();
     assert.ok((await empMobPage.getByTestId("r02-available-balance").textContent()).includes("3,000.00"));
+    assert.equal(await empMobPage.getByTestId("r02-entries-net-total").getAttribute("data-piastres"), "300000");
+
+    // Verify customer session cannot see acct-corp-01, tills, or foreign instructions
+    const empRawState = await (await empMobPage.request.get(`${baseUrl}/api/v1/p3/state`)).json();
+    assert.equal(empRawState.positions["acct-corp-01"], undefined, "EG07: customer cannot view corporate balance");
+    assert.equal(Object.keys(empRawState.tills).length, 0, "EG07: customer cannot view tills");
+    const foreignLookup = await empMobPage.request.get(`${baseUrl}/api/v1/instructions/by-client/${beforeClientInst}`);
+    assert.equal(foreignLookup.status(), 403, "EG07: customer cannot query corporate instruction");
+
     await assertAccessibleAndBilingual(empMobPage, "mobile-personal-emp-en", "en");
     await empMobPage.screenshot({ path: path.join(PHOTOS_DIR, "mobile-personal-en.png"), fullPage: true });
     await exportPdf(empMobPage, "personal-statement-en.pdf", "en", ["3,000.00", "2026-05-10"]);
 
-    // Test R03 transfer + reversal + insufficient funds, R04, R05, R07
     await empMobPage.getByTestId("r03-submit-btn").click();
     await empMobPage.getByTestId("r03-receipt").waitFor();
     await empMobPage.getByTestId("r03-reverse-btn").click();
@@ -319,13 +325,13 @@ async function main() {
     await empMobPage.getByTestId("r04-cancel-BILL-TELECOM-03").click();
     await empMobPage.getByTestId("r05-freeze-btn").click();
     await empMobPage.getByTestId("r05-dispute-btn").click();
-    assert.equal(await empMobPage.getByTestId("r05-frozen-state").textContent(), "true");
+    assert.equal(await empMobPage.getByTestId("r05-frozen-state").getAttribute("data-frozen"), "true");
     await empMobPage.getByTestId("r07-submit-btn").click();
     await empMobPage.locator('[data-testid^="r07-escalate-"]').first().click();
     await empMobPage.getByTestId("r01-submit-btn").click();
     await empMobCtx.close();
 
-    // 1E. Branch B Teller withdrawal (500 -> 4,500 till & 2,500 employee) + 4,450 shortage + B02 recount + E12 close block
+    // 1E. Branch B Teller withdrawal (500 -> 4,500 till & 2,500 emp) + 4,450 shortage + B01/B02 recount + E12 close block
     const branchDeskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const branchPage = await newCheckedPage(branchDeskCtx);
     await branchPage.goto(`${desktopUrl}/?workspace=teller&lang=en`);
@@ -335,28 +341,42 @@ async function main() {
     await branchPage.waitForFunction(() => document.querySelector('[data-testid="teller-till-balance"]')?.textContent?.includes("4,500.00"));
     await branchPage.getByTestId("teller-close-count-btn").click();
     await branchPage.waitForFunction(() => document.querySelector('[data-testid="teller-shortage-val"]')?.textContent?.includes("50.00"));
+    const tellerBState = await (await branchPage.request.get(`${desktopUrl}/api/v1/p3/state`)).json();
+    assert.equal(tellerBState.positions["acct-emp-01"].availablePiastres, "250000");
 
-    // Switch to Branch Manager B in Branch workspace -> B02 recount, then verify E12 close blocked
+    // Branch Manager B -> B01 dual custody & B02 recount (also check AR layout!)
     await branchPage.getByTestId("nav-branch").click();
     await branchPage.getByTestId("login-branch-mgr-b").click();
+    await branchPage.getByTestId("b01-w1-input").fill("witness-same");
+    await branchPage.getByTestId("b01-w2-input").fill("witness-same");
+    await branchPage.getByTestId("b01-release-btn").click();
+    await branchPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("INVALID_WITNESS"));
+    await branchPage.getByTestId("b01-w2-input").fill("witness-B-02");
+    await branchPage.getByTestId("b01-release-btn").click();
+    await branchPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("VAULT-REL"));
     await branchPage.getByTestId("b02-recount-btn").click();
-    await branchPage.waitForFunction(() => document.querySelector('[data-testid="b02-recount-status"]')?.textContent?.includes("CONFIRMED_SHORTAGE"));
+    await branchPage.waitForFunction(
+      () => document.querySelector('[data-testid="b02-recount-status"]')?.getAttribute("data-status-code") === "CONFIRMED_SHORTAGE"
+    );
+    await branchPage.getByTestId("locale-toggle").click();
+    await assertAccessibleAndBilingual(branchPage, "desktop-branch-mgr-b-ar", "ar");
+    await branchPage.getByTestId("locale-toggle").click();
+
     await branchPage.getByTestId("nav-employee").click();
     await branchPage.getByTestId("login-staff-ops").click();
     await branchPage.getByTestId("e12-close-btn").click();
-    await branchPage.getByTestId("staff-action-result").waitFor();
-    assert.ok((await branchPage.getByTestId("staff-action-result").textContent()).includes("CLOSE_BLOCKED"));
-
-    // Explicit authoritative ledger verification: single payroll posting + golden balances
-    const s1StateResp = await branchPage.request.get(`${desktopUrl}/api/v1/p3/state`);
-    assert.equal(s1StateResp.status(), 200);
-    const s1State = await s1StateResp.json();
-    assert.equal(s1State.positions["acct-corp-01"].availablePiastres, "700000", "Corporate balance must be exactly 7,000.00 EGP");
-    assert.equal(s1State.positions["acct-emp-01"].availablePiastres, "250000", "Employee balance must be exactly 2,500.00 EGP");
-    const payrollCredits = s1State.entries.filter((e) => e.accountId === "acct-emp-01" && e.postingId.startsWith("POST-PAYROLL-"));
-    assert.equal(payrollCredits.length, 1, `Expected strictly 1 payroll posting after fault drop + reconnect, got ${payrollCredits.length}`);
-
+    await branchPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("CLOSE_BLOCKED"));
     await branchDeskCtx.close();
+
+    // Verify customer sees reconciled 2,500.00 after payroll (+3,000), R03 (+250-250), and teller (-500)
+    const verifyCustCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const verifyCustPage = await newCheckedPage(verifyCustCtx);
+    await verifyCustPage.goto(`${baseUrl}/web/?app=personal&lang=en`);
+    await verifyCustPage.getByTestId("login-emp-01").click();
+    await verifyCustPage.getByTestId("r02-entries-net-total").waitFor();
+    assert.equal(await verifyCustPage.getByTestId("r02-entries-net-total").getAttribute("data-piastres"), "250000");
+    await assertAccessibleAndBilingual(verifyCustPage, "web-personal-r02-en", "en");
+    await verifyCustCtx.close();
 
     report.scenarios.push({ id: "SCENARIO-1-CROSS-CHANNEL-PAYROLL-AND-SHORTAGE", corpRemaining: "700000", empAfterBranchWd: "250000", tillBShortage: "5000", arReceiptRef });
 
@@ -377,18 +397,18 @@ async function main() {
     await kioskPage.getByTestId("kiosk-withdraw-btn").click();
     await kioskPage.waitForFunction(() => document.querySelector('[data-testid="kiosk-cassette-balance"]')?.textContent?.includes("4,500.00"));
     assert.ok((await kioskPage.getByTestId("kiosk-account-balance").textContent()).includes("2,500.00"));
+    await assertAccessibleAndBilingual(kioskPage, "kiosk-active-session-en", "en", { minTouchPx: 48, noNav: true });
     await kioskPage.screenshot({ path: path.join(PHOTOS_DIR, "kiosk-atm-receipt-en.png"), fullPage: true });
     await exportPdf(kioskPage, "kiosk-receipt-en.pdf", "en", ["POST-ATM-", "500.00"]);
     await kioskPage.getByTestId("locale-toggle").click();
+    await assertAccessibleAndBilingual(kioskPage, "kiosk-active-session-ar", "ar", { minTouchPx: 48, noNav: true });
     await exportPdf(kioskPage, "kiosk-receipt-ar.pdf", "ar", ["POST-ATM-", "٥٠٠٫٠٠"]);
     await kioskPage.getByTestId("locale-toggle").click();
 
-    // Test uncertain dispense routes to investigation without double debit
     await kioskPage.getByTestId("kiosk-uncertain-btn").click();
     await kioskPage.getByTestId("kiosk-investigation-alert").waitFor();
     assert.ok((await kioskPage.getByTestId("kiosk-account-balance").textContent()).includes("2,500.00"));
 
-    // Explicit exit clears session completely
     await kioskPage.getByTestId("kiosk-exit-btn").click();
     await kioskPage.getByTestId("kiosk-cleared-banner").waitFor();
     const afterExitText = await kioskPage.locator("body").textContent();
@@ -396,62 +416,120 @@ async function main() {
       assert.equal(afterExitText.includes(leaked), false, `Kiosk leaked prior session token "${leaked}" after Exit`);
     }
 
-    // Timeout wipe test (1200ms configured)
     await kioskPage.getByTestId("kiosk-insert-card-btn").click();
     await kioskPage.getByTestId("kiosk-check-balance-btn").click();
     await kioskPage.waitForSelector('[data-testid="kiosk-cleared-banner"]', { timeout: 6000 });
     assert.ok((await kioskPage.getByTestId("kiosk-cleared-banner").textContent()).includes("TIMEOUT"));
-    const afterTimeoutText = await kioskPage.locator("body").textContent();
-    assert.equal(afterTimeoutText.includes("2,500"), false, "Kiosk leaked prior balance after timeout");
+    assert.equal((await kioskPage.locator("body").textContent()).includes("2,500"), false);
     await kioskCtx.close();
 
-    report.scenarios.push({ id: "SCENARIO-2-ATM-KIOSK-AND-WIPE", atmRemaining: "450000", empRemaining: "250000", uncertainInvestigation: "CASE-ATM-UNCERTAIN-01" });
-
-    // =========================================================================
-    // SCENARIO 3: CHANNELS.md #3 (Reversed Languages + Tablet + Dual-Book CONV & ISL)
-    // =========================================================================
+    // Check R02 reconciled entries after ATM withdrawal: 3,000.00 - 500.00 = 2,500.00 (both entries present!)
     const tabletCtx = await browser.newContext({ viewport: { width: 820, height: 1180 } });
     const tabletPage = await newCheckedPage(tabletCtx);
     await tabletPage.goto(`${baseUrl}/mobile/?mode=personal&platform=tablet&lang=ar`);
     await tabletPage.getByTestId("login-emp-01").click();
+    await tabletPage.getByTestId("r02-entries-net-total").waitFor();
+    assert.equal(await tabletPage.getByTestId("r02-entries-net-total").getAttribute("data-piastres"), "250000");
     await tabletPage.getByTestId("r06-conv-quote-btn").click();
     await tabletPage.getByTestId("r06-isl-quote-btn").click();
     await tabletPage.getByTestId("r06-conv-quote").waitFor();
     await tabletPage.getByTestId("r06-isl-quote").waitFor();
+    await tabletPage.getByTestId("r06-isl-schedule").waitFor();
     assert.ok((await tabletPage.getByTestId("r06-conv-total").textContent()).includes("١٠٬٢٠٠٫٠٠"));
     assert.ok((await tabletPage.getByTestId("r06-isl-gross").textContent()).includes("٩٬٩٠٠٫٠٠"));
     await assertAccessibleAndBilingual(tabletPage, "tablet-portrait-820-ar", "ar");
     await tabletPage.setViewportSize({ width: 1024, height: 768 });
     await assertAccessibleAndBilingual(tabletPage, "tablet-landscape-1024-ar", "ar");
     await tabletPage.screenshot({ path: path.join(PHOTOS_DIR, "tablet-financing-ar.png"), fullPage: true });
-    await exportPdf(tabletPage, "financing-statement-ar.pdf", "ar", ["١٠٬٢٠٠٫٠٠", "٩٬٩٠٠٫٠٠", "SIM-CAIRO-01"]);
+    await exportPdf(tabletPage, "financing-statement-ar.pdf", "ar", ["١٠٬٢٠٠٫٠٠", "٩٬٩٠٠٫٠٠", "POST-ATM-", "SIM-CAIRO-01"]);
     await tabletPage.getByTestId("locale-toggle").click();
     assert.ok((await tabletPage.getByTestId("r06-conv-total").textContent()).includes("10,200.00"));
     assert.ok((await tabletPage.getByTestId("r06-isl-gross").textContent()).includes("9,900.00"));
     await tabletCtx.close();
 
-    report.scenarios.push({ id: "SCENARIO-3-DUAL-BOOK-TABLET-PARITY", convPayoff: "1020000", islGrossOutstanding: "990000" });
+    // =========================================================================
+    // SCENARIO 3: CHANNELS.md #3 Reversed Language Assignments + Mobile Platform Rotation
+    // EN Desktop Teller -> AR Corp Web Preparer -> EN iOS Mobile Approver -> AR Android Employee
+    // =========================================================================
+    await resetServer(baseUrl, "branch-payroll");
+    const revDeskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const revDeskPage = await newCheckedPage(revDeskCtx);
+    await revDeskPage.goto(`${desktopUrl}/?workspace=teller&lang=en`);
+    await revDeskPage.getByTestId("teller-signin-a").click();
+    await revDeskPage.getByTestId("teller-open-shift-btn").click();
+    await revDeskPage.getByTestId("teller-deposit-btn").click();
+    await revDeskPage.getByTestId("teller-receipt").waitFor();
+    await revDeskCtx.close();
+
+    const revWebCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const revWebPage = await newCheckedPage(revWebCtx);
+    await revWebPage.goto(`${baseUrl}/web/?app=corporate&lang=ar`);
+    await revWebPage.getByTestId("corp-signin-prep").click();
+    await revWebPage.getByTestId("c02-prepare-btn").click();
+    await revWebPage.getByTestId("c02-batch-id").waitFor();
+    await assertAccessibleAndBilingual(revWebPage, "web-corporate-prep-reversed-ar", "ar");
+    await revWebCtx.close();
+
+    const revMobAppCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const revMobAppPage = await newCheckedPage(revMobAppCtx);
+    await revMobAppPage.goto(`${baseUrl}/mobile/?mode=corporate&platform=ios&lang=en`);
+    await revMobAppPage.getByTestId("login-corp-sign").click();
+    await revMobAppPage.getByTestId("c02-batch-id").waitFor();
+    await revMobAppPage.getByTestId("c02-approve-btn").click();
+    await revMobAppPage.getByTestId("c02-receipt").waitFor();
+    await assertAccessibleAndBilingual(revMobAppPage, "mobile-ios-corp-approve-reversed-en", "en");
+    await revMobAppCtx.close();
+
+    const revEmpAndCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const revEmpAndPage = await newCheckedPage(revEmpAndCtx);
+    await revEmpAndPage.goto(`${baseUrl}/mobile/?mode=personal&platform=android&lang=ar`);
+    await revEmpAndPage.getByTestId("login-emp-01").click();
+    await revEmpAndPage.getByTestId("r02-available-balance").waitFor();
+    assert.ok((await revEmpAndPage.getByTestId("r02-available-balance").textContent()).includes("٣٬٠٠٠٫٠٠"));
+    await assertAccessibleAndBilingual(revEmpAndPage, "mobile-android-personal-reversed-ar", "ar");
+    await revEmpAndCtx.close();
+
+    report.scenarios.push({ id: "SCENARIO-2-AND-3-KIOSK-TABLET-REVERSED-MATRIX", atmRemaining: "450000", convPayoff: "1020000", islGrossOutstanding: "990000" });
 
     // =========================================================================
-    // SCENARIO 4: Public Web (W01-W02), Employee Workspaces, EG07 Denials & E17 Immutability
+    // SCENARIO 4: Public Web (W01-W02), E01-E07/E16/E17 Workspaces & EG07 Denials
     // =========================================================================
     const webCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const webPage = await newCheckedPage(webCtx);
     await webPage.goto(`${baseUrl}/web/?app=public&lang=en`);
-    assert.equal(await webPage.getByTestId("w01-expired-apply-btn").isDisabled(), true, "Expired offer must be disabled");
+    assert.equal(await webPage.getByTestId("w01-expired-apply-btn").isDisabled(), true);
     await webPage.getByTestId("w02-save-draft-btn").click();
     await webPage.getByTestId("w02-auth-resume-btn").click();
     await webPage.getByTestId("w02-submit-e01-btn").click();
     await webPage.waitForFunction(() => document.querySelector('[data-testid="w02-status-box"]')?.textContent?.includes("HANDED_OFF_E01"));
     await assertAccessibleAndBilingual(webPage, "web-public-w01-w02-en", "en");
 
-    // Navigate to employee workspaces -> check E01 receipt, E16 self-grant denial, EG07 denials
     await webPage.getByTestId("nav-employee").click();
     await webPage.getByTestId("login-staff-ops").click();
     await webPage.getByTestId("e01-activate-btn").click();
     await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E01"));
+    await webPage.getByTestId("e02-publish-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E02"));
+    await webPage.getByTestId("e03-possession-checkbox").uncheck();
+    await webPage.getByTestId("e03-release-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("ASSET_NOT_POSSESSED"));
+    await webPage.getByTestId("e03-possession-checkbox").check();
+    await webPage.getByTestId("e03-release-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E03"));
+    await webPage.getByTestId("e04-propose-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E04"));
+    await webPage.getByTestId("e05-timeout-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E05"));
+    await webPage.getByTestId("e06-refund-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E06"));
+    await webPage.getByTestId("e06-refund-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("DUPLICATE_REFUND"));
+    await webPage.getByTestId("e07-respond-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E07"));
     await webPage.getByTestId("e16-self-grant-btn").click();
     await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("SELF_APPROVAL"));
+    await webPage.getByTestId("e16-revoke-btn").click();
+    await webPage.waitForFunction(() => document.querySelector('[data-testid="staff-action-result"]')?.textContent?.includes("E16"));
 
     await webPage.getByTestId("eg07-out-of-scope-btn").click();
     await webPage.waitForFunction(() => document.querySelector('[data-testid="eg07-denial-result"]')?.textContent?.includes("OUT_OF_SCOPE"));
@@ -460,20 +538,28 @@ async function main() {
     await webPage.getByTestId("eg07-closed-btn").click();
     await webPage.waitForFunction(() => document.querySelector('[data-testid="eg07-denial-result"]')?.textContent?.includes("404"));
     await assertAccessibleAndBilingual(webPage, "web-employee-eg07-en", "en");
+    await webPage.getByTestId("locale-toggle").click();
+    await assertAccessibleAndBilingual(webPage, "web-employee-eg07-ar", "ar");
 
-    // Switch to Tech Ops E17 -> assert ZERO manual balance or approval controls exist
+    // Verify Tech Ops (E17) read-only isolation even if navigating to Branch tab
     await webPage.getByTestId("login-tech-ops").click();
     await webPage.getByTestId("e17-tech-ops-panel").waitFor();
+    await webPage.getByTestId("nav-branch").click();
+    await webPage.getByTestId("e17-tech-ops-panel").waitFor();
+    assert.equal(await webPage.getByTestId("b02-recount-btn").count(), 0, "E17 tech-ops must not see B02 mutation buttons on branch tab");
     const e17ControlCount = await webPage.locator('[data-testid="e17-tech-ops-panel"] button, [data-testid="e17-tech-ops-panel"] input').count();
-    assert.equal(e17ControlCount, 0, "E17 tech-ops panel must contain zero balance/approval interactive mutation controls");
+    assert.equal(e17ControlCount, 0, "E17 tech-ops panel must contain zero mutation controls");
+    const techMutationCheck = await webPage.request.post(`${baseUrl}/api/v1/p3/employee/action`, {
+      data: { action: "ACTIVATE_E01" }
+    });
+    assert.equal(techMutationCheck.status(), 403, "EG07: server must deny tech-ops mutation with 403");
     await webCtx.close();
 
-    report.scenarios.push({ id: "SCENARIO-4-PUBLIC-AND-EG07-SECRECY", expiredOfferBlocked: true, e17MutableControls: e17ControlCount });
+    report.scenarios.push({ id: "SCENARIO-4-PUBLIC-E01-E17-AND-EG07", expiredOfferBlocked: true, e17MutableControls: e17ControlCount });
     report.passed = true;
 
     fs.writeFileSync(path.join(EVIDENCE_DIR, "p3-report.json"), `${JSON.stringify(report, null, 2)}\n`);
 
-    // Generate SHA-256 manifest of all screenshots, PDFs, and report
     const hashLines = [];
     for (const file of fs.readdirSync(PHOTOS_DIR).sort()) {
       const p = path.join(PHOTOS_DIR, file);

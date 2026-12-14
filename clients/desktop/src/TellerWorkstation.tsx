@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useP3 } from "@web-apps/P3Context.js";
+import { p3BoolLabel } from "@web-apps/p3i18n.js";
 import { p3Api, type P3Receipt } from "@web-apps/p3api.js";
 import { AmountInput, Bidi, Money, ReceiptPanel } from "@web-apps/P3Shell.js";
 
@@ -73,7 +74,7 @@ export function TellerWorkstation() {
       if (res.data.receipt) setReceipt(res.data.receipt);
       await refreshState();
       if (res.data.till.shortageCaseId) {
-        const msg = `B02 Case ${res.data.till.shortageCaseId} · Shortage ${res.data.till.shortagePiastres} piastres`;
+        const msg = `${t("branch.b02CaseLabel")} ${res.data.till.shortageCaseId} · ${t("teller.shortageVariance")}: ${res.data.till.shortagePiastres}`;
         setTellerAlert(msg);
         announce(msg);
       }
@@ -100,7 +101,7 @@ export function TellerWorkstation() {
         <div className="grid-2 no-print">
           <div className="field">
             <label className="field__label" htmlFor="teller-till-select">
-              Till / خزينة الصراف
+              {t("teller.tillLabel")}
             </label>
             <select
               id="teller-till-select"
@@ -109,13 +110,13 @@ export function TellerWorkstation() {
               onChange={(e) => setSelectedTill(e.target.value)}
               data-testid="teller-till-select"
             >
-              <option value="TILL-A-01">TILL-A-01 (Branch A)</option>
-              <option value="TILL-B-01">TILL-B-01 (Branch B)</option>
+              <option value="TILL-A-01">{t("teller.tillAOption")}</option>
+              <option value="TILL-B-01">{t("teller.tillBOption")}</option>
             </select>
           </div>
           <div className="field">
             <label className="field__label" htmlFor="teller-acct-select">
-              Account / الحساب
+              {t("teller.accountLabel")}
             </label>
             <select
               id="teller-acct-select"
@@ -124,8 +125,8 @@ export function TellerWorkstation() {
               onChange={(e) => setTargetAccountId(e.target.value)}
               data-testid="teller-account-select"
             >
-              <option value="acct-corp-01">acct-corp-01 (ORG Company)</option>
-              <option value="acct-emp-01">acct-emp-01 (ORG Employee)</option>
+              <option value="acct-corp-01">{t("teller.corpOption")}</option>
+              <option value="acct-emp-01">{t("teller.empOption")}</option>
             </select>
           </div>
         </div>
@@ -133,19 +134,21 @@ export function TellerWorkstation() {
         {till && (
           <div className="grid-3">
             <div className="metric-box metric-box--primary">
-              <div className="metric-box__label">Till Balance (<Bidi mono>{till.tillId}</Bidi>)</div>
+              <div className="metric-box__label">
+                {t("teller.tillBalance")} (<Bidi mono>{till.tillId}</Bidi>)
+              </div>
               <div className="metric-box__value" data-testid="teller-till-balance">
                 <Money piastres={till.currentBalancePiastres} />
               </div>
             </div>
             <div className="metric-box">
-              <div className="metric-box__label">Shift Open</div>
+              <div className="metric-box__label">{t("teller.shiftStatus")}</div>
               <div className="metric-box__value" data-testid="teller-shift-open">
-                <Bidi mono>{String(till.shiftOpen)}</Bidi>
+                {p3BoolLabel(locale, till.shiftOpen)}
               </div>
             </div>
             <div className="metric-box">
-              <div className="metric-box__label">Shortage / Variance</div>
+              <div className="metric-box__label">{t("teller.shortageVariance")}</div>
               <div className="metric-box__value" data-testid="teller-shortage-val">
                 <Money piastres={till.shortagePiastres} />
               </div>

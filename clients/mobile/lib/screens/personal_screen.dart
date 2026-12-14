@@ -18,6 +18,19 @@ class PersonalBankingScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(QantaraTokens.space4),
       children: [
+        Container(
+          padding: const EdgeInsets.all(QantaraTokens.space3),
+          decoration: BoxDecoration(
+            color: QantaraTokens.simBg,
+            border: Border.all(color: QantaraTokens.simBorder),
+            borderRadius: BorderRadius.circular(QantaraTokens.radiusMd),
+          ),
+          child: Text(
+            '${MobileStrings.t(locale, 'environment.simulated')} · ${MobileStrings.t(locale, 'environment.banner')}',
+            style: const TextStyle(color: QantaraTokens.simInk, fontWeight: FontWeight.bold),
+          ),
+        ),
+        const SizedBox(height: QantaraTokens.space3),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(QantaraTokens.space4),
@@ -41,12 +54,16 @@ class PersonalBankingScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('R06 · CONV: $convTotal'),
+                Text(MobileStrings.t(locale, 'financing.conv')),
+                Directionality(textDirection: TextDirection.ltr, child: Text(convTotal)),
                 const SizedBox(height: QantaraTokens.space2),
-                Text('R06 · ISL Murabaha: $islOutstanding'),
+                Text(MobileStrings.t(locale, 'financing.isl')),
+                Directionality(textDirection: TextDirection.ltr, child: Text(islOutstanding)),
                 const SizedBox(height: QantaraTokens.space3),
-                Text(MobileStrings.t(locale, 'receipt.eg10Title'),
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(
+                  MobileStrings.t(locale, 'receipt.eg10Title'),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
                 Text(MobileStrings.t(locale, 'receipt.eg10Body')),
               ],
             ),

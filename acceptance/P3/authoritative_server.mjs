@@ -86,7 +86,7 @@ const PERSONAS = {
     role: "STAFF_OPS",
     branchId: "BRANCH-A",
     divisionScope: "ALL",
-    grants: ["E01_INTAKE", "E05_CLEARING", "E07_SUPPORT", "E12_FINANCE"]
+    grants: ["E01_INTAKE", "E02_PROD", "E03_CREDIT", "E04_ARREARS", "E05_CLEARING", "E06_DISPUTE", "E07_SUPPORT", "E12_FINANCE", "E16_STAFF"]
   },
   "tech-ops": {
     actorId: "tech-ops",
@@ -107,10 +107,9 @@ function createInitialState(mode = "branch-payroll") {
     runMode: mode,
     businessDate,
     policyVersion: "ORG-1",
+    lastUpdatedUtc: nowUtc,
     seq: 1,
-    faults: {
-      dropNextApprovalResponse: false
-    },
+    faults: { dropNextApprovalResponse: false },
     idempotency: new Map(),
     instructionsByClient: new Map(),
     positions: {
@@ -314,7 +313,25 @@ function createInitialState(mode = "branch-payroll") {
       branchId: p.branchId,
       revokedPrevious: false
     })),
-    activity: []
+    employeeOps: {
+      productVersion: 1,
+      murabahaPossessionVerified: false,
+      clearingTimeoutCaseId: null,
+      disputeRefundCount: 0,
+      vaultReleases: []
+    },
+    activity: [
+      {
+        seq: 1,
+        eventId: "EVT-S03-INIT",
+        kind: "SYSTEM_READY",
+        scopeBranch: null,
+        businessDate,
+        timestampUtc: nowUtc,
+        summaryEn: "Synthetic bank day ready under ORG-1",
+        summaryAr: "يوم العمل المصرفي التجريبي جاهز وفق ORG-1"
+      }
+    ]
   };
 }
 
@@ -326,6 +343,20 @@ function addBigInt(a, b) {
 }
 function subBigInt(a, b) {
   return (BigInt(a) - BigInt(b)).toString();
+}
+function pushActivity(kind, scopeBranch, summaryEn, summaryAr) {
+  const seq = state.activity.length + 1;
+  state.lastUpdatedUtc = "2026-05-10T10:35:00Z";
+  state.activity.push({
+    seq,
+    eventId: `EVT-S03-${String(seq).padStart(4, "0")}`,
+    kind,
+    scopeBranch,
+    businessDate: state.businessDate,
+    timestampUtc: state.lastUpdatedUtc,
+    summaryEn,
+    summaryAr
+  });
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -430,6 +461,8 @@ function sanitizeStateForSession(session) {
       runMode: state.runMode,
       businessDate: state.businessDate,
       policyVersion: state.policyVersion,
+      assignedTaskCount: 0,
+      lastUpdatedUtc: state.lastUpdatedUtc,
       positions: {},
       entries: [],
       payrollBatches: [],
@@ -437,7 +470,7 @@ function sanitizeStateForSession(session) {
       tills: {},
       atm: { atmId: state.atm.atmId, branchId: state.atm.branchId, cassettePiastres: "0", uncertainInvestigationCaseId: null },
       complaints: [],
-      applications: state.applications,
+      applications: state.applications.filter((a) => a.status === "DRAFT"),
       card: null,
       bills: [],
       suppliers: [],
@@ -445,33 +478,72 @@ function sanitizeStateForSession(session) {
       closeSnapshot: state.closeSnapshot,
       mandateChanges: [],
       employees: [],
+      employeeOps: { productVersion: state.employeeOps.productVersion, murabahaPossessionVerified: false, clearingTimeoutCaseId: null, disputeRefundCount: 0, vaultReleases: [] },
       activity: []
     };
   }
+
+  const isCustomer = session.role === "CUSTOMER";
+  const isCorp = session.role === "CORP_PREPARER" || session.role === "CORP_SIGNATORY";
+  const isTeller = session.role === "TELLER";
+  const isBranchMgr = session.role === "BRANCH_MANAGER";
+  const isStaffOps = session.role === "STAFF_OPS";
+  const isTechOps = session.role === "TECH_OPS";
+
+  let positions = {};
+  if (isCustomer) {
+    positions = { "acct-emp-01": state.positions["acct-emp-01"] };
+  } else if (isCorp) {
+    positions = { "acct-corp-01": state.positions["acct-corp-01"] };
+  } else if (isTeller) {
+    positions = state.positions;
+  }
+
+  const allowedAcctIds = new Set(Object.keys(positions));
+  const entries = isCustomer || isCorp ? state.entries.filter((e) => allowedAcctIds.has(e.accountId)) : [];
+
+  const tills = {};
+  if (isTeller || isBranchMgr || isStaffOps) {
+    for (const [k, v] of Object.entries(state.tills)) {
+      if (v.branchId === session.branchId) tills[k] = v;
+    }
+  }
+
+  const scopedActivity = isTechOps
+    ? state.activity.slice(-1)
+    : state.activity.filter((a) => a.scopeBranch === null || a.scopeBranch === session.branchId);
+
+  const awaitingBatches = isCorp ? state.payrollBatches.filter((b) => b.status === "AWAITING_APPROVAL").length : 0;
+  const openRecounts = isBranchMgr && state.tills["TILL-B-01"].recountStatus === "PENDING_RECOUNT" ? 1 : 0;
+  const assignedTaskCount = awaitingBatches + openRecounts + (isStaffOps ? state.applications.length : 0);
+
   return {
     runMode: state.runMode,
     businessDate: state.businessDate,
     policyVersion: state.policyVersion,
-    positions: state.positions,
-    entries: state.entries,
-    payrollBatches: state.payrollBatches,
-    financing: state.financing,
-    tills: state.tills,
-    atm: state.atm,
-    complaints: state.complaints,
-    applications: state.applications,
-    card: state.card,
-    bills: state.bills,
-    suppliers: state.suppliers,
-    facility: state.facility,
-    closeSnapshot: state.closeSnapshot,
-    mandateChanges: state.mandateChanges,
-    employees: state.employees,
-    activity: state.activity
+    assignedTaskCount,
+    lastUpdatedUtc: state.lastUpdatedUtc,
+    positions,
+    entries,
+    payrollBatches: isCorp ? state.payrollBatches : [],
+    financing: isCustomer ? state.financing : [],
+    tills,
+    atm: isCustomer ? state.atm : { atmId: state.atm.atmId, branchId: state.atm.branchId, cassettePiastres: "0", uncertainInvestigationCaseId: null },
+    complaints: isCustomer || isStaffOps ? state.complaints : [],
+    applications: isCustomer || isStaffOps ? state.applications : [],
+    card: isCustomer ? state.card : null,
+    bills: isCustomer ? state.bills : [],
+    suppliers: isCorp ? state.suppliers : [],
+    facility: isCorp ? state.facility : null,
+    closeSnapshot: isTechOps || isStaffOps || isBranchMgr ? state.closeSnapshot : { ...state.closeSnapshot, signedDigest: "scoped" },
+    mandateChanges: isCorp ? state.mandateChanges : [],
+    employees: isStaffOps || isBranchMgr ? state.employees : [],
+    employeeOps: isStaffOps || isBranchMgr ? state.employeeOps : { productVersion: state.employeeOps.productVersion, murabahaPossessionVerified: false, clearingTimeoutCaseId: null, disputeRefundCount: 0, vaultReleases: [] },
+    activity: scopedActivity
   };
 }
 
-function recordReceipt(clientInstructionId, idempotencyKey, payload) {
+function recordReceipt(clientInstructionId, idempotencyKey, ownerScope, payload) {
   const postingRef = payload.postingReference;
   const instRef = payload.instructionReference;
   const receipt = {
@@ -491,6 +563,7 @@ function recordReceipt(clientInstructionId, idempotencyKey, payload) {
   };
   state.instructionsByClient.set(clientInstructionId, {
     found: true,
+    ownerScope,
     status: receipt.status,
     instructionId: instRef,
     postingReference: postingRef,
@@ -580,6 +653,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/accounts/open") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Retail customer grant required", "صلاحية حساب الأفراد مطلوبة");
+      }
       const body = await readJsonBody(req);
       const record = {
         applicationId: nextId("APP-R01"),
@@ -595,12 +671,18 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/transfers") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Personal transfer grant required", "صلاحية التحويل الشخصي مطلوبة");
+      }
       const idem = req.headers["idempotency-key"] || nextId("idem-r03");
       if (state.idempotency.has(idem)) return sendJson(res, 200, state.idempotency.get(idem));
       const body = await readJsonBody(req);
       const debit = state.positions[body.debitAccountId];
       const credit = state.positions[body.creditAccountId];
       if (!debit || !credit) return sendErr(res, 404, "NOT_FOUND", "Account not found", "الحساب غير موجود");
+      if (!body.reverseOriginalPostingId && debit.accountId !== "acct-emp-01") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Cannot debit account not owned by customer", "لا يمكن الخصم من حساب غير مملوك للعميل");
+      }
       const amt = BigInt(body.amountPiastres || "0");
       if (amt <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive amount required", "مبلغ غير صالح");
       if (BigInt(debit.availablePiastres) < amt) {
@@ -614,16 +696,28 @@ export function startAuthoritativeServer(port = 4199) {
       state.entries.push({
         entryId: nextId("ENT"),
         postingId: postingRef,
-        accountId: credit.accountId,
-        side: body.reverseOriginalPostingId ? "C" : "C",
+        accountId: debit.accountId,
+        side: "D",
         amountPiastres: amt.toString(),
         businessDate: state.businessDate,
         timestampUtc: "2026-05-10T10:22:00Z",
-        descriptionEn: body.reverseOriginalPostingId ? `Compensating reversal for ${body.reverseOriginalPostingId}` : "Personal transfer",
-        descriptionAr: body.reverseOriginalPostingId ? `قيد عكسي لمرجع ${body.reverseOriginalPostingId}` : "تحويل شخصي",
+        descriptionEn: body.reverseOriginalPostingId ? `Reversal offset (${body.reverseOriginalPostingId})` : "Personal outgoing transfer",
+        descriptionAr: body.reverseOriginalPostingId ? `تسوية قيد عكسي (${body.reverseOriginalPostingId})` : "تحويل شخصي صادر",
         linkedOriginalId: body.reverseOriginalPostingId
       });
-      const receipt = recordReceipt(body.clientInstructionId || nextId("cli-r03"), String(idem), {
+      state.entries.push({
+        entryId: nextId("ENT"),
+        postingId: postingRef,
+        accountId: credit.accountId,
+        side: "C",
+        amountPiastres: amt.toString(),
+        businessDate: state.businessDate,
+        timestampUtc: "2026-05-10T10:22:00Z",
+        descriptionEn: body.reverseOriginalPostingId ? `Compensating reversal (${body.reverseOriginalPostingId})` : "Personal incoming transfer",
+        descriptionAr: body.reverseOriginalPostingId ? `قيد عكسي لمرجع (${body.reverseOriginalPostingId})` : "تحويل شخصي وارد",
+        linkedOriginalId: body.reverseOriginalPostingId
+      });
+      const receipt = recordReceipt(body.clientInstructionId || nextId("cli-r03"), String(idem), "CUSTOMER", {
         postingReference: postingRef,
         instructionReference: nextId("INST"),
         division: credit.division,
@@ -638,12 +732,26 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/bills") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Customer grant required for bill payments", "صلاحية العميل مطلوبة لسداد الفواتير");
+      }
       const body = await readJsonBody(req);
       const target = state.bills.find((b) => b.billId === body.billId);
       if (target) {
         if (body.action === "PAY_ONCE" && BigInt(state.positions["acct-emp-01"].availablePiastres) >= BigInt(target.amountPiastres)) {
           state.positions["acct-emp-01"].availablePiastres = subBigInt(state.positions["acct-emp-01"].availablePiastres, target.amountPiastres);
           state.positions["acct-emp-01"].bookedPiastres = subBigInt(state.positions["acct-emp-01"].bookedPiastres, target.amountPiastres);
+          state.entries.push({
+            entryId: nextId("ENT"),
+            postingId: nextId("POST-BILL"),
+            accountId: "acct-emp-01",
+            side: "D",
+            amountPiastres: target.amountPiastres,
+            businessDate: state.businessDate,
+            timestampUtc: "2026-05-10T10:24:00Z",
+            descriptionEn: `Bill payment: ${target.billId}`,
+            descriptionAr: `سداد فاتورة: ${target.billId}`
+          });
           target.status = "SETTLED";
         } else if (body.action === "CANCEL_FUTURE") {
           target.status = "CANCELLED";
@@ -653,6 +761,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/cards") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Customer grant required for card controls", "صلاحية العميل مطلوبة لإدارة البطاقة");
+      }
       const body = await readJsonBody(req);
       if (body.action === "TOGGLE_FREEZE") state.card.frozen = !state.card.frozen;
       if (body.action === "RAISE_DISPUTE") {
@@ -663,6 +774,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/financing/quote") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Customer grant required for settlement quote", "صلاحية العميل مطلوبة لعرض التسوية");
+      }
       const body = await readJsonBody(req);
       const fin = state.financing.find((f) => f.contractId === body.contractId);
       if (!fin) return sendErr(res, 404, "NOT_FOUND", "Contract not found", "العقد غير موجود");
@@ -678,6 +792,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/complaints") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Customer grant required for complaint portal", "صلاحية العميل مطلوبة لتقديم الشكاوى");
+      }
       const body = await readJsonBody(req);
       if (body.action === "OBJECT_ESCALATE" && body.complaintId) {
         const c = state.complaints.find((x) => x.complaintId === body.complaintId);
@@ -695,7 +812,8 @@ export function startAuthoritativeServer(port = 4199) {
         referenceSlaDays: 2,
         responseSlaDays: 15,
         objectionSlaDays: 15,
-        customerSafeNote: "Initial reasoned written response issued within EG10 window (non-confidential summary).",
+        customerSafeNoteEn: "Initial reasoned written response issued within EG10 window (non-confidential summary).",
+        customerSafeNoteAr: "تم إصدار رد مكتوب مسبب خلال مهلة EG10 القانونية (ملخص غير سري للعميل).",
         secondReviewerId: null
       };
       state.complaints.push(created);
@@ -703,6 +821,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/corporate/mandates") {
+      if (session.role !== "CORP_PREPARER" && session.role !== "CORP_SIGNATORY") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Corporate role required", "صلاحية الشركات مطلوبة");
+      }
       const body = await readJsonBody(req);
       state.mandateChanges.push({
         requestId: nextId("MND"),
@@ -720,6 +841,8 @@ export function startAuthoritativeServer(port = 4199) {
       const idem = String(req.headers["idempotency-key"] || nextId("idem-prep"));
       if (state.idempotency.has(idem)) return sendJson(res, 200, state.idempotency.get(idem));
       const body = await readJsonBody(req);
+      const amt = BigInt(body.amountPiastres || "0");
+      if (amt <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive payroll amount required", "مبلغ الرواتب غير صالح");
       const batch = {
         batchId: nextId("PAYBATCH"),
         clientInstructionId: String(body.clientInstructionId || "cli-payroll-corp-001"),
@@ -729,8 +852,9 @@ export function startAuthoritativeServer(port = 4199) {
         revision: 1,
         status: "AWAITING_APPROVAL",
         debitAccountId: String(body.debitAccountId || "acct-corp-01"),
+        debitAccountMasked: state.positions["acct-corp-01"].maskedId,
         creditAccountId: String(body.creditAccountId || "acct-emp-01"),
-        amountPiastres: String(body.amountPiastres || "300000"),
+        amountPiastres: amt.toString(),
         feesPiastres: "0",
         businessDate: state.businessDate,
         division: body.division === "ISL" ? "ISL" : "CONV",
@@ -738,7 +862,7 @@ export function startAuthoritativeServer(port = 4199) {
           {
             itemId: "PAY-ITEM-01",
             recipientMasked: "ACCT-****-EMP01",
-            amountPiastres: String(body.amountPiastres || "300000"),
+            amountPiastres: amt.toString(),
             status: "PENDING"
           },
           {
@@ -752,6 +876,7 @@ export function startAuthoritativeServer(port = 4199) {
         ]
       };
       state.payrollBatches.push(batch);
+      pushActivity("PAYROLL_PREPARED", null, `Payroll batch ${batch.batchId} awaiting approval`, `كشف الرواتب ${batch.batchId} بانتظار الموافقة`);
       const out = { batch };
       state.idempotency.set(idem, out);
       return sendJson(res, 200, out);
@@ -814,7 +939,7 @@ export function startAuthoritativeServer(port = 4199) {
       state.closeSnapshot.grossDebitsPiastres = addBigInt(state.closeSnapshot.grossDebitsPiastres, batch.amountPiastres);
       state.closeSnapshot.grossCreditsPiastres = addBigInt(state.closeSnapshot.grossCreditsPiastres, batch.amountPiastres);
 
-      const receipt = recordReceipt(batch.clientInstructionId, idem, {
+      const receipt = recordReceipt(batch.clientInstructionId, idem, "CORP", {
         postingReference: postingRef,
         instructionReference: batch.batchId,
         division: batch.division,
@@ -825,6 +950,7 @@ export function startAuthoritativeServer(port = 4199) {
         note: String(body.note || "")
       });
       batch.receipt = receipt;
+      pushActivity("PAYROLL_SETTLED", null, `Payroll ${postingRef} settled`, `تمت تسوية كشف الرواتب ${postingRef}`);
       const out = { batch, receipt };
       state.idempotency.set(`approve:${idem}`, out);
 
@@ -844,10 +970,22 @@ export function startAuthoritativeServer(port = 4199) {
     const lookupMatch = pathname.match(/^\/api\/v1\/instructions\/by-client\/([^/]+)$/);
     if (method === "GET" && lookupMatch) {
       const cid = decodeURIComponent(lookupMatch[1]);
-      return sendJson(res, 200, state.instructionsByClient.get(cid) ?? { found: false });
+      const rec = state.instructionsByClient.get(cid);
+      if (!rec) return sendJson(res, 200, { found: false });
+      const allowed =
+        (rec.ownerScope === "CORP" && (session.role === "CORP_PREPARER" || session.role === "CORP_SIGNATORY")) ||
+        (rec.ownerScope === "CUSTOMER" && session.role === "CUSTOMER") ||
+        rec.ownerScope === session.branchId;
+      if (!allowed) {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Actor cannot query foreign instruction reference", "لا يملك الموظف صلاحية الاستعلام عن هذا المرجع");
+      }
+      return sendJson(res, 200, rec);
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/corporate/suppliers") {
+      if (session.role !== "CORP_PREPARER" && session.role !== "CORP_SIGNATORY") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Corporate role required", "صلاحية الشركات مطلوبة");
+      }
       state.suppliers[0].status = "SETTLED";
       state.suppliers[0].reasonEn = "Settled via simulated peer rail";
       state.suppliers[0].reasonAr = "تمت التسوية عبر نظام المقاصة التجريبي";
@@ -855,8 +993,12 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/corporate/facility/draw") {
+      if (session.role !== "CORP_PREPARER" && session.role !== "CORP_SIGNATORY") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Corporate role required", "صلاحية الشركات مطلوبة");
+      }
       const body = await readJsonBody(req);
       const draw = BigInt(body.amountPiastres || "0");
+      if (draw <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive draw amount required", "مبلغ السحب غير صالح");
       if (draw > BigInt(state.facility.availablePiastres)) {
         return sendErr(res, 422, "OVER_LIMIT", "Requested draw exceeds facility headroom", "يتجاوز السحب حد التسهيل المتاح");
       }
@@ -880,14 +1022,28 @@ export function startAuthoritativeServer(port = 4199) {
         till.shiftOpen = true;
       } else if (body.action === "DEPOSIT") {
         const amt = BigInt(body.amountPiastres || "0");
+        if (amt <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive deposit amount required", "مبلغ الإيداع غير صالح");
         const acct = state.positions[body.accountId];
+        if (!acct) return sendErr(res, 404, "NOT_FOUND", "Account not found", "الحساب غير موجود");
+        const postingRef = nextId("POST-TDEP");
         acct.availablePiastres = addBigInt(acct.availablePiastres, amt);
         acct.bookedPiastres = addBigInt(acct.bookedPiastres, amt);
         till.currentBalancePiastres = addBigInt(till.currentBalancePiastres, amt);
+        state.entries.push({
+          entryId: nextId("ENT"),
+          postingId: postingRef,
+          accountId: acct.accountId,
+          side: "C",
+          amountPiastres: amt.toString(),
+          businessDate: state.businessDate,
+          timestampUtc: "2026-05-10T10:18:00Z",
+          descriptionEn: `Cash deposit at ${till.tillId}`,
+          descriptionAr: `إيداع نقدي عبر ${till.tillId}`
+        });
         state.closeSnapshot.grossDebitsPiastres = addBigInt(state.closeSnapshot.grossDebitsPiastres, amt);
         state.closeSnapshot.grossCreditsPiastres = addBigInt(state.closeSnapshot.grossCreditsPiastres, amt);
-        receipt = recordReceipt(nextId("cli-tdep"), idem, {
-          postingReference: nextId("POST-TDEP"),
+        receipt = recordReceipt(nextId("cli-tdep"), idem, till.branchId, {
+          postingReference: postingRef,
           instructionReference: nextId("INST"),
           division: acct.division,
           amountPiastres: amt.toString(),
@@ -897,17 +1053,31 @@ export function startAuthoritativeServer(port = 4199) {
         });
       } else if (body.action === "WITHDRAW") {
         const amt = BigInt(body.amountPiastres || "0");
+        if (amt <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive withdrawal amount required", "مبلغ السحب غير صالح");
         const acct = state.positions[body.accountId];
+        if (!acct) return sendErr(res, 404, "NOT_FOUND", "Account not found", "الحساب غير موجود");
         if (BigInt(acct.availablePiastres) < amt || BigInt(till.currentBalancePiastres) < amt) {
           return sendErr(res, 422, "INSUFFICIENT_FUNDS", "Insufficient cash or balance", "النقد أو الرصيد غير كافٍ");
         }
+        const postingRef = nextId("POST-TWD");
         acct.availablePiastres = subBigInt(acct.availablePiastres, amt);
         acct.bookedPiastres = subBigInt(acct.bookedPiastres, amt);
         till.currentBalancePiastres = subBigInt(till.currentBalancePiastres, amt);
+        state.entries.push({
+          entryId: nextId("ENT"),
+          postingId: postingRef,
+          accountId: acct.accountId,
+          side: "D",
+          amountPiastres: amt.toString(),
+          businessDate: state.businessDate,
+          timestampUtc: "2026-05-10T10:33:00Z",
+          descriptionEn: `Branch teller cash withdrawal (${till.tillId})`,
+          descriptionAr: `سحب نقدي من الفرع (${till.tillId})`
+        });
         state.closeSnapshot.grossDebitsPiastres = addBigInt(state.closeSnapshot.grossDebitsPiastres, amt);
         state.closeSnapshot.grossCreditsPiastres = addBigInt(state.closeSnapshot.grossCreditsPiastres, amt);
-        receipt = recordReceipt(nextId("cli-twd"), idem, {
-          postingReference: nextId("POST-TWD"),
+        receipt = recordReceipt(nextId("cli-twd"), idem, till.branchId, {
+          postingReference: postingRef,
           instructionReference: nextId("INST"),
           division: acct.division,
           amountPiastres: amt.toString(),
@@ -916,7 +1086,8 @@ export function startAuthoritativeServer(port = 4199) {
           creditPartyMasked: till.tillId
         });
       } else if (body.action === "CLOSE_COUNT") {
-        const counted = BigInt(body.amountPiastres || "0");
+        const counted = BigInt(body.amountPiastres || "-1");
+        if (counted < 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Non-negative count required", "قيمة الجرد غير صالحة");
         till.closingCountedPiastres = counted.toString();
         const diff = BigInt(till.currentBalancePiastres) - counted;
         till.shortagePiastres = diff > 0n ? diff.toString() : "0";
@@ -926,6 +1097,7 @@ export function startAuthoritativeServer(port = 4199) {
           state.closeSnapshot.cleanCloseBlocked = true;
           state.closeSnapshot.blockReasonEn = `Unresolved till shortage (${diff.toString()} piastres) at ${till.tillId}`;
           state.closeSnapshot.blockReasonAr = `عجز نقدي غير مسوى (${diff.toString()} قرش) في ${till.tillId}`;
+          pushActivity("TILL_SHORTAGE", till.branchId, `Shortage opened ${till.shortageCaseId}`, `تم فتح حالة عجز ${till.shortageCaseId}`);
         }
       }
       const out = { till, receipt };
@@ -946,7 +1118,33 @@ export function startAuthoritativeServer(port = 4199) {
       return sendJson(res, 200, { till });
     }
 
+    if (method === "POST" && pathname === "/api/v1/p3/branch/vault") {
+      if (session.role !== "BRANCH_MANAGER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Branch Manager grant required for dual-custody vault release", "صلاحية مدير الفرع مطلوبة لحركة الخزينة");
+      }
+      const body = await readJsonBody(req);
+      const w1 = String(body.witness1 || "").trim();
+      const w2 = String(body.witness2 || "").trim();
+      if (!w1 || !w2 || w1 === w2) {
+        return sendErr(res, 422, "INVALID_WITNESS", "Two distinct witnesses required for B01 dual custody", "مطلوب شاهدان مختلفان للرقابة الثنائية");
+      }
+      const relId = nextId("VAULT-REL");
+      state.employeeOps.vaultReleases.push({
+        releaseId: relId,
+        amountPiastres: String(body.amountPiastres || "100000"),
+        witness1: w1,
+        witness2: w2
+      });
+      return sendJson(res, 200, {
+        messageEn: `B01 dual-custody release ${relId} recorded (${w1} ≠ ${w2}).`,
+        messageAr: `تم توثيق حركة الخزينة ${relId} بالرقابة الثنائية (${w1} ≠ ${w2}).`
+      });
+    }
+
     if (method === "POST" && pathname === "/api/v1/p3/kiosk/withdraw") {
+      if (session.role !== "CUSTOMER") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Customer ATM card session required", "جلسة بطاقة العميل مطلوبة");
+      }
       const body = await readJsonBody(req);
       const idem = String(req.headers["idempotency-key"] || nextId("idem-kiosk"));
       if (state.idempotency.has(idem)) return sendJson(res, 200, state.idempotency.get(idem));
@@ -957,15 +1155,28 @@ export function startAuthoritativeServer(port = 4199) {
         return sendJson(res, 202, out);
       }
       const amt = BigInt(body.amountPiastres || "0");
+      if (amt <= 0n) return sendErr(res, 422, "INVALID_AMOUNT", "Positive ATM withdrawal required", "مبلغ السحب غير صالح");
       const emp = state.positions["acct-emp-01"];
       if (BigInt(emp.availablePiastres) < amt || BigInt(state.atm.cassettePiastres) < amt) {
         return sendErr(res, 422, "INSUFFICIENT_FUNDS", "Insufficient ATM or account balance", "رصيد الجهاز أو الحساب لا يكفي");
       }
+      const postingRef = nextId("POST-ATM");
       emp.availablePiastres = subBigInt(emp.availablePiastres, amt);
       emp.bookedPiastres = subBigInt(emp.bookedPiastres, amt);
       state.atm.cassettePiastres = subBigInt(state.atm.cassettePiastres, amt);
-      const receipt = recordReceipt(body.clientInstructionId || nextId("cli-kiosk"), idem, {
-        postingReference: nextId("POST-ATM"),
+      state.entries.push({
+        entryId: nextId("ENT"),
+        postingId: postingRef,
+        accountId: emp.accountId,
+        side: "D",
+        amountPiastres: amt.toString(),
+        businessDate: state.businessDate,
+        timestampUtc: "2026-05-10T10:34:00Z",
+        descriptionEn: `ATM cash withdrawal (${state.atm.atmId})`,
+        descriptionAr: `سحب نقدي من الصراف الآلي (${state.atm.atmId})`
+      });
+      const receipt = recordReceipt(body.clientInstructionId || nextId("cli-kiosk"), idem, "CUSTOMER", {
+        postingReference: postingRef,
         instructionReference: nextId("INST-ATM"),
         division: "CONV",
         amountPiastres: amt.toString(),
@@ -989,6 +1200,9 @@ export function startAuthoritativeServer(port = 4199) {
     }
 
     if (method === "POST" && pathname === "/api/v1/p3/employee/action") {
+      if (session.role !== "STAFF_OPS") {
+        return sendErr(res, 403, "OUT_OF_SCOPE", "Staff Operations workspace grant required", "صلاحية موظف العمليات مطلوبة");
+      }
       const body = await readJsonBody(req);
       if (body.action === "TEST_SELF_GRANT_E16") {
         return sendErr(res, 403, "SELF_APPROVAL", "Self-grant of conflicting role prohibited.", "يُحظر منح الصلاحية الذاتي أو تعارض الأدوار.");
@@ -996,6 +1210,59 @@ export function startAuthoritativeServer(port = 4199) {
       if (body.action === "ACTIVATE_E01") {
         if (state.applications.length > 0) state.applications[0].status = "ACTIVATED";
         return sendJson(res, 200, { messageEn: "E01 activated verified application.", messageAr: "تم تفعيل الطلب في E01." });
+      }
+      if (body.action === "PUBLISH_E02_V2") {
+        state.employeeOps.productVersion += 1;
+        return sendJson(res, 200, {
+          messageEn: `E02 published tariff v${state.employeeOps.productVersion} (v1 preserved).`,
+          messageAr: `تم نشر الإصدار v${state.employeeOps.productVersion} في E02 مع حفظ v1.`
+        });
+      }
+      if (body.action === "RELEASE_E03_MURABAHA") {
+        if (!body.possessionVerified) {
+          return sendErr(res, 422, "ASSET_NOT_POSSESSED", "Islamic Murabaha resale blocked without possession evidence.", "يُمنع بيع المرابحة قبل إثبات التملك والقبض.");
+        }
+        state.employeeOps.murabahaPossessionVerified = true;
+        return sendJson(res, 200, {
+          messageEn: "E03 verified asset possession and cleared Murabaha resale.",
+          messageAr: "تم التحقق من القبض وإجازة إعادة بيع المرابحة في E03."
+        });
+      }
+      if (body.action === "PROPOSE_E04_RESTRUCTURE") {
+        return sendJson(res, 200, {
+          messageEn: "E04 restructuring proposed; original schedule preserved for checker review.",
+          messageAr: "تم اقتراح إعادة الهيكلة في E04 مع حفظ الجدول الأصلي لمراجعة المدقق."
+        });
+      }
+      if (body.action === "FLAG_E05_TIMEOUT") {
+        state.employeeOps.clearingTimeoutCaseId = "CLR-TIMEOUT-001";
+        return sendJson(res, 200, {
+          messageEn: "E05 marked clearing timeout as PENDING pending peer reply.",
+          messageAr: "تم تعليق مهلة المقاصة في E05 بانتظار الرد القاطع."
+        });
+      }
+      if (body.action === "REFUND_E06_DISPUTE") {
+        if (state.employeeOps.disputeRefundCount >= 1) {
+          return sendErr(res, 409, "DUPLICATE_REFUND", "Duplicate card dispute refund blocked.", "يُمنع تكرار رد النزاع على البطاقة.");
+        }
+        state.employeeOps.disputeRefundCount += 1;
+        return sendJson(res, 200, {
+          messageEn: "E06 authorized unused-hold refund once.",
+          messageAr: "تم اعتماد رد الحجز غير المستخدم مرة واحدة في E06."
+        });
+      }
+      if (body.action === "RESPOND_E07_SUPPORT") {
+        return sendJson(res, 200, {
+          messageEn: "E07 customer-safe response issued; confidential notes withheld.",
+          messageAr: "صدر رد آمن للعميل في E07 مع حجب الملاحظات السرية."
+        });
+      }
+      if (body.action === "GRANT_REVOKE_E16") {
+        state.employees[0].revokedPrevious = true;
+        return sendJson(res, 200, {
+          messageEn: "E16 transferred grant and revoked previous assignment.",
+          messageAr: "تم نقل الصلاحية في E16 وإلغاء التكليف السابق."
+        });
       }
       if (body.action === "RUN_E12_CLOSE") {
         if (state.closeSnapshot.cleanCloseBlocked) {

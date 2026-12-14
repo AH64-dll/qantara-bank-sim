@@ -37,7 +37,7 @@ function MobileContent() {
     <div className="mobile-preview-frame" data-testid="mobile-preview-app" data-platform={platform}>
       <P3Shell
         appTitle={title}
-        shellLabel={`Mobile/Tablet Preview (${platform})`}
+        shellLabel={t("nav.mobileParityTarget")}
         navItems={navItems}
         activeNav={mode}
         onSelectNav={(id) => setMode(id as MobileMode)}
@@ -49,7 +49,7 @@ function MobileContent() {
       >
         <div className="cluster no-print" data-testid="mobile-platform-strip">
           <span className="mobile-platform-badge">
-            Flutter-Parity Target: <Bidi mono>{platform.toUpperCase()}</Bidi>
+            {t("nav.mobileParityTarget")}: <Bidi mono>{platform.toUpperCase()}</Bidi>
           </span>
         </div>
         {mode === "personal" ? <PersonalBankingApp /> : <CorporateBankingApp />}

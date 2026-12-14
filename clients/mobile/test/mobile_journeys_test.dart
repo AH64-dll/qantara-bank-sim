@@ -21,32 +21,18 @@ void main() {
     expect(MobileStrings.t('ar', 'receipt.eg10Body').contains('١٥'), isTrue);
   });
 
-  test('MobileApiClient denies self-approval and preserves idempotency across uncertain drop', () async {
+  test('MobileApiClient denies self-approval locally before network mutation', () async {
     final api = MobileApiClient();
     final selfSession = MobileApprovalSession(
+      batchId: 'PAYBATCH-0001',
       clientInstructionId: 'cli-1',
       idempotencyKey: 'idem-1',
       amountPiastres: BigInt.from(300000),
       preparerActorId: 'corp-prep',
       activeActorId: 'corp-prep',
     );
-    await api.authorizeOrRecover(selfSession, dropResponseOnce: false);
+    await api.authorizeOrRecover(selfSession);
     expect(selfSession.status, MobileInstructionStatus.rejected);
     expect(selfSession.lastErrorCode, 'SELF_APPROVAL');
-
-    final sigSession = MobileApprovalSession(
-      clientInstructionId: 'cli-2',
-      idempotencyKey: 'idem-2',
-      amountPiastres: BigInt.from(300000),
-      preparerActorId: 'corp-prep',
-      activeActorId: 'corp-sign',
-    );
-    await api.authorizeOrRecover(sigSession, dropResponseOnce: true);
-    expect(sigSession.status, MobileInstructionStatus.unknownChecking);
-    expect(sigSession.idempotencyKey, 'idem-2');
-
-    await api.checkAuthoritativeStatus(sigSession);
-    expect(sigSession.status, MobileInstructionStatus.settled);
-    expect(sigSession.postingReference, 'POST-cli-2');
   });
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useP3 } from "../P3Context.js";
+import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api } from "../p3api.js";
 import { Bidi, Money, StatusChip } from "../P3Shell.js";
 
@@ -7,6 +8,9 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
   const { locale, session, overview, t, signInAs, refreshState, announce } = useP3();
   const [eg07Result, setEg07Result] = useState<string | null>(null);
   const [empActionResult, setEmpActionResult] = useState<string | null>(null);
+  const [murabahaPossessed, setMurabahaPossessed] = useState(true);
+  const [witness1, setWitness1] = useState("witness-B-01");
+  const [witness2, setWitness2] = useState("witness-B-02");
 
   if (!session) {
     return (
@@ -14,10 +18,10 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
         <h2 className="card__title">{t("s01.signInHeading")}</h2>
         <div className="cluster">
           <button type="button" className="btn btn--primary" onClick={() => void signInAs("staff-ops")} data-testid="staff-signin-ops">
-            {locale === "ar" ? "دخول موظف العمليات (staff-ops · فرع A)" : "Sign in as Staff Ops (staff-ops · Branch A)"}
+            {locale === "ar" ? "دخول موظف العمليات (staff-ops · فرع أ)" : "Sign in as Staff Ops (staff-ops · Branch A)"}
           </button>
           <button type="button" className="btn" onClick={() => void signInAs("branch-mgr-b")} data-testid="staff-signin-mgr-b">
-            {locale === "ar" ? "دخول مدير فرع B (branch-mgr-b)" : "Sign in as Branch B Manager (branch-mgr-b)"}
+            {locale === "ar" ? "دخول مدير فرع ب (branch-mgr-b)" : "Sign in as Branch B Manager (branch-mgr-b)"}
           </button>
           <button type="button" className="btn" onClick={() => void signInAs("tech-ops")} data-testid="staff-signin-tech">
             {locale === "ar" ? "دخول العمليات التقنية E17 (tech-ops)" : "Sign in as Tech Ops E17 (tech-ops)"}
@@ -27,42 +31,98 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
     );
   }
 
-  const runOutOfScopeTillTest = async () => {
-    const res = await p3Api.tellerAction(
-      { action: "OPEN_SHIFT", tillId: "TILL-B-01" },
-      `idem-eg07-oos-${Date.now()}`
+  // E17 Read-only Tech Operations — always isolated regardless of mode === "branch" or "employee"
+  if (session.actorId === "tech-ops") {
+    return (
+      <div className="stack-md" data-testid={`${mode}-workspace`}>
+        <section className="card" aria-labelledby="e17-heading" data-testid="e17-tech-ops-panel">
+          <h2 id="e17-heading" className="card__title">
+            {t("emp.e17")}
+          </h2>
+          <div className="alert alert--info" data-testid="e17-readonly-notice">
+            {t("emp.e17Notice")}
+          </div>
+          <dl className="kv-grid">
+            <div className="kv-item">
+              <dt>{t("emp.e17LedgerHealth")}</dt>
+              <dd>
+                <Bidi mono>HEALTHY · SIM-CAIRO-01</Bidi>
+              </dd>
+            </div>
+            <div className="kv-item">
+              <dt>{t("emp.e17OutboxCursor")}</dt>
+              <dd>
+                <Bidi mono>{`seq=${overview?.activity[overview.activity.length - 1]?.seq ?? 0}`}</Bidi>
+              </dd>
+            </div>
+            <div className="kv-item">
+              <dt>{t("emp.e17CloseState")}</dt>
+              <dd>
+                <Bidi mono>{overview?.closeSnapshot.cleanCloseBlocked ? "BLOCKED_SHORTAGE" : "READY"}</Bidi>
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
     );
-    const msg = res.ok
-      ? "UNEXPECTED_ALLOW"
-      : `${res.error?.code ?? "OUT_OF_SCOPE"} (${res.status}) · ${t("err.outOfScope")}`;
+  }
+
+  const runOutOfScopeTillTest = async () => {
+    const res = await p3Api.tellerAction({ action: "OPEN_SHIFT", tillId: "TILL-B-01" }, `idem-eg07-oos-${Date.now()}`);
+    const msg = res.ok ? "UNEXPECTED_ALLOW" : `${res.error?.code ?? "OUT_OF_SCOPE"} (${res.status}) · ${t("err.outOfScope")}`;
     setEg07Result(msg);
     announce(msg);
   };
 
   const runRestrictedProbe = async (probe: "AML_SEARCH" | "CLOSED_ACCOUNT") => {
     const res = await p3Api.eg07Probe(probe);
-    const msg = res.ok
-      ? "UNEXPECTED_ALLOW"
-      : `${res.error?.code ?? "RESTRICTED_RECORD"} (${res.status}) · ${t("err.restrictedRecord")}`;
+    const msg = res.ok ? "UNEXPECTED_ALLOW" : `${res.error?.code ?? "RESTRICTED_RECORD"} (${res.status}) · ${t("err.restrictedRecord")}`;
     setEg07Result(msg);
     announce(msg);
   };
 
-  const handleEmpAction = async (action: "ACTIVATE_E01" | "TEST_SELF_GRANT_E16" | "RUN_E12_CLOSE") => {
+  const handleEmpAction = async (
+    action:
+      | "ACTIVATE_E01"
+      | "PUBLISH_E02_V2"
+      | "RELEASE_E03_MURABAHA"
+      | "PROPOSE_E04_RESTRUCTURE"
+      | "FLAG_E05_TIMEOUT"
+      | "REFUND_E06_DISPUTE"
+      | "RESPOND_E07_SUPPORT"
+      | "TEST_SELF_GRANT_E16"
+      | "GRANT_REVOKE_E16"
+      | "RUN_E12_CLOSE",
+    extra?: Record<string, unknown>
+  ) => {
     setEmpActionResult(null);
-    const res = await p3Api.employeeAction(action);
+    const res = await p3Api.employeeAction(action, extra);
     if (res.ok && res.data) {
       setEmpActionResult(locale === "ar" ? res.data.messageAr : res.data.messageEn);
       await refreshState();
     } else {
-      setEmpActionResult(`${res.error?.code ?? "DENIED"} (${res.status}) · ${locale === "ar" ? res.error?.messageAr : res.error?.messageEn}`);
+      setEmpActionResult(
+        `${res.error?.code ?? "DENIED"} (${res.status}) · ${locale === "ar" ? res.error?.messageAr : res.error?.messageEn}`
+      );
     }
   };
 
   const handleRecountShortage = async () => {
     const res = await p3Api.recountShortage("TILL-B-01");
     if (res.ok && res.data) {
-      setEmpActionResult(`B02 ${res.data.till.tillId}: ${res.data.till.recountStatus} (${res.data.till.shortageCaseId ?? ""})`);
+      setEmpActionResult(
+        `B02 ${res.data.till.tillId}: ${p3StatusLabel(locale, res.data.till.recountStatus)} (${res.data.till.shortageCaseId ?? ""})`
+      );
+      await refreshState();
+    } else {
+      setEmpActionResult(`${res.error?.code ?? "ERR"}: ${locale === "ar" ? res.error?.messageAr : res.error?.messageEn}`);
+    }
+  };
+
+  const handleVaultRelease = async () => {
+    const res = await p3Api.releaseVault(witness1, witness2, "100000");
+    if (res.ok && res.data) {
+      setEmpActionResult(locale === "ar" ? res.data.messageAr : res.data.messageEn);
       await refreshState();
     } else {
       setEmpActionResult(`${res.error?.code ?? "ERR"}: ${locale === "ar" ? res.error?.messageAr : res.error?.messageEn}`);
@@ -86,15 +146,32 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             <h2 id="b01-heading" className="card__title">
               {t("branch.b01")}
             </h2>
-            <div>Dual custody witnesses required: witness-B-01 ≠ witness-B-02 · Manager scope verified (<Bidi mono>{session.branchId}</Bidi>)</div>
+            <p style={{ margin: 0 }}>{t("branch.b01Witnesses")}</p>
+            <div className="grid-2 no-print">
+              <div className="field">
+                <label className="field__label" htmlFor="b01-w1">
+                  #1 (<Bidi mono>BRANCH-B</Bidi>)
+                </label>
+                <input id="b01-w1" className="field__input" value={witness1} onChange={(e) => setWitness1(e.target.value)} data-testid="b01-w1-input" />
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="b01-w2">
+                  #2 (<Bidi mono>BRANCH-B</Bidi>)
+                </label>
+                <input id="b01-w2" className="field__input" value={witness2} onChange={(e) => setWitness2(e.target.value)} data-testid="b01-w2-input" />
+              </div>
+            </div>
+            <button type="button" className="btn btn--primary" onClick={() => void handleVaultRelease()} data-testid="b01-release-btn">
+              {t("branch.b01ReleaseBtn")}
+            </button>
             <div className="table-wrap">
               <table className="ops-table">
                 <thead>
                   <tr>
-                    <th>Till</th>
-                    <th>Branch</th>
-                    <th>Closing / Cash</th>
-                    <th>Shortage</th>
+                    <th>{t("table.till")}</th>
+                    <th>{t("table.branch")}</th>
+                    <th>{t("table.closingCash")}</th>
+                    <th>{t("table.shortage")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -126,14 +203,17 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             {tillB && (
               <div className="stack-sm">
                 <div>
-                  Till: <Bidi mono>{tillB.tillId}</Bidi> · Status:{" "}
-                  <span data-testid="b02-recount-status">
-                    <Bidi mono>{tillB.recountStatus}</Bidi>
-                  </span>
+                  {t("table.till")}: <Bidi mono>{tillB.tillId}</Bidi> · {t("branch.b02RecountStatus")}:{" "}
+                  <strong data-testid="b02-recount-status" data-status-code={tillB.recountStatus}>
+                    {p3StatusLabel(locale, tillB.recountStatus)}
+                  </strong>
                 </div>
                 <div>
-                  Shortage preserved: <strong data-testid="b02-shortage-amount"><Money piastres={tillB.shortagePiastres} /></strong> · Case:{" "}
-                  <Bidi mono>{tillB.shortageCaseId ?? "NONE"}</Bidi>
+                  {t("branch.b02ShortagePreserved")}:{" "}
+                  <strong data-testid="b02-shortage-amount">
+                    <Money piastres={tillB.shortagePiastres} />
+                  </strong>{" "}
+                  · {t("branch.b02CaseLabel")}: <Bidi mono>{tillB.shortageCaseId ?? t("common.none")}</Bidi>
                 </div>
                 <button type="button" className="btn btn--primary" onClick={() => void handleRecountShortage()} data-testid="b02-recount-btn">
                   {t("branch.b02")}
@@ -144,135 +224,170 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
         </div>
       )}
 
-      {/* E17 Read-only Tech Operations — strictly zero balance or approval controls */}
-      {session.actorId === "tech-ops" ? (
-        <section className="card" aria-labelledby="e17-heading" data-testid="e17-tech-ops-panel">
-          <h2 id="e17-heading" className="card__title">
-            {t("emp.e17")}
-          </h2>
-          <div className="alert alert--info" data-testid="e17-readonly-notice">
-            {t("emp.e17Notice")}
-          </div>
-          <dl className="kv-grid">
-            <div className="kv-item">
-              <dt>Authoritative Ledger</dt>
-              <dd>
-                <Bidi mono>HEALTHY · SIM-CAIRO-01</Bidi>
-              </dd>
-            </div>
-            <div className="kv-item">
-              <dt>Outbox Cursor</dt>
-              <dd>
-                <Bidi mono>seq={overview?.activity[overview.activity.length - 1]?.seq ?? 0}</Bidi>
-              </dd>
-            </div>
-            <div className="kv-item">
-              <dt>Signed Close Status</dt>
-              <dd>
-                <Bidi mono>{overview?.closeSnapshot.cleanCloseBlocked ? "BLOCKED_SHORTAGE" : "READY"}</Bidi>
-              </dd>
-            </div>
-          </dl>
-        </section>
-      ) : (
-        /* E01–E07, E12, E16 Employee Workspaces */
-        <div className="stack-md" data-testid="employee-workspaces-grid">
-          <div className="grid-2">
-            <section className="card" data-testid="e01-onboarding-card">
-              <h2 className="card__title">{t("emp.e01")}</h2>
-              {(overview?.applications ?? []).map((app) => (
-                <div key={app.applicationId} className="metric-box">
-                  <Bidi mono>{app.applicationId}</Bidi> · {app.applicantName} · <Bidi mono>{app.status}</Bidi> · UBO resolved:{" "}
-                  <Bidi mono>{String(app.beneficialOwnersResolved)}</Bidi>
+      {/* E01–E07, E12, E16 Employee Workspaces */}
+      <div className="stack-md" data-testid="employee-workspaces-grid">
+        <div className="grid-2">
+          <section className="card" data-testid="e01-onboarding-card">
+            <h2 className="card__title">{t("emp.e01")}</h2>
+            {(overview?.applications ?? []).map((app) => (
+              <div key={app.applicationId} className="metric-box">
+                <Bidi mono>{app.applicationId}</Bidi> · {app.applicantName} · {p3StatusLabel(locale, app.status)} ·{" "}
+                {t("emp.e01UboLabel")}: <strong>{p3BoolLabel(locale, app.beneficialOwnersResolved)}</strong>
+              </div>
+            ))}
+            <button type="button" className="btn" onClick={() => void handleEmpAction("ACTIVATE_E01")} data-testid="e01-activate-btn">
+              {t("emp.e01")}
+            </button>
+          </section>
+
+          <section className="card" data-testid="e12-finance-card">
+            <h2 className="card__title">{t("emp.e12")}</h2>
+            {overview?.closeSnapshot && (
+              <div className="stack-sm">
+                <div>
+                  {t("emp.e12PeriodLabel")}: <Bidi mono>{overview.closeSnapshot.periodId}</Bidi> · {t("emp.e12BlockedLabel")}:{" "}
+                  <strong data-testid="e12-close-blocked">{p3BoolLabel(locale, overview.closeSnapshot.cleanCloseBlocked)}</strong>
                 </div>
-              ))}
-              <button type="button" className="btn" onClick={() => void handleEmpAction("ACTIVATE_E01")} data-testid="e01-activate-btn">
-                {t("emp.e01")}
-              </button>
-            </section>
-
-            <section className="card" data-testid="e12-finance-card">
-              <h2 className="card__title">{t("emp.e12")}</h2>
-              {overview?.closeSnapshot && (
-                <div className="stack-sm">
-                  <div>
-                    Period: <Bidi mono>{overview.closeSnapshot.periodId}</Bidi> · Blocked:{" "}
-                    <strong data-testid="e12-close-blocked">{String(overview.closeSnapshot.cleanCloseBlocked)}</strong>
+                {overview.closeSnapshot.blockReasonEn && (
+                  <div className="alert alert--danger" data-testid="e12-block-reason">
+                    {locale === "ar" ? overview.closeSnapshot.blockReasonAr : overview.closeSnapshot.blockReasonEn}
                   </div>
-                  {overview.closeSnapshot.blockReasonEn && (
-                    <div className="alert alert--danger" data-testid="e12-block-reason">
-                      {locale === "ar" ? overview.closeSnapshot.blockReasonAr : overview.closeSnapshot.blockReasonEn}
-                    </div>
-                  )}
-                  <div>
-                    Debits: <Money piastres={overview.closeSnapshot.grossDebitsPiastres} /> · Credits:{" "}
-                    <Money piastres={overview.closeSnapshot.grossCreditsPiastres} />
-                  </div>
-                  <div>
-                    Digest: <Bidi mono>{overview.closeSnapshot.signedDigest}</Bidi>
-                  </div>
-                  <button type="button" className="btn btn--primary" onClick={() => void handleEmpAction("RUN_E12_CLOSE")} data-testid="e12-close-btn">
-                    {t("emp.e12")}
-                  </button>
+                )}
+                <div>
+                  {t("emp.e12DebitsLabel")}: <Money piastres={overview.closeSnapshot.grossDebitsPiastres} /> ·{" "}
+                  {t("emp.e12CreditsLabel")}: <Money piastres={overview.closeSnapshot.grossCreditsPiastres} />
                 </div>
-              )}
-            </section>
-          </div>
-
-          <div className="grid-3">
-            <section className="card" data-testid="e02-e03-e04-card">
-              <h2 className="card__title">{t("emp.e02")}</h2>
-              <p>{t("emp.e03")}</p>
-              <p>{t("emp.e04")}</p>
-              <StatusChip status="POSTED" />
-            </section>
-
-            <section className="card" data-testid="e05-e06-e07-card">
-              <h2 className="card__title">{t("emp.e05")}</h2>
-              <p>{t("emp.e06")}</p>
-              <p>{t("emp.e07")}</p>
-              <StatusChip status="PENDING" />
-            </section>
-
-            <section className="card" data-testid="e16-directory-card">
-              <h2 className="card__title">{t("emp.e16")}</h2>
-              <ul style={{ margin: 0, paddingInlineStart: "1.1rem" }}>
-                {(overview?.employees ?? []).map((emp) => (
-                  <li key={emp.actorId}>
-                    <Bidi mono>{emp.actorId}</Bidi> ({emp.role}, <Bidi mono>{emp.branchId}</Bidi>)
-                  </li>
-                ))}
-              </ul>
-              <button type="button" className="btn" onClick={() => void handleEmpAction("TEST_SELF_GRANT_E16")} data-testid="e16-self-grant-btn">
-                {t("emp.e16")}
-              </button>
-            </section>
-          </div>
-
-          {/* EG07 Negative Access & Secrecy Controls */}
-          <section className="card" aria-labelledby="eg07-heading" data-testid="eg07-controls-card">
-            <h2 id="eg07-heading" className="card__title">
-              {t("emp.eg07TestSection")}
-            </h2>
-            <div className="cluster">
-              <button type="button" className="btn btn--danger" onClick={() => void runOutOfScopeTillTest()} data-testid="eg07-out-of-scope-btn">
-                {t("emp.eg07OutOfScopeBtn")}
-              </button>
-              <button type="button" className="btn btn--danger" onClick={() => void runRestrictedProbe("AML_SEARCH")} data-testid="eg07-aml-btn">
-                {t("emp.eg07AmlBtn")}
-              </button>
-              <button type="button" className="btn btn--danger" onClick={() => void runRestrictedProbe("CLOSED_ACCOUNT")} data-testid="eg07-closed-btn">
-                {t("emp.eg07ClosedBtn")}
-              </button>
-            </div>
-            {eg07Result && (
-              <div role="alert" className="alert alert--danger" data-testid="eg07-denial-result">
-                {eg07Result}
+                <div>
+                  {t("emp.e12DigestLabel")}: <Bidi mono>{overview.closeSnapshot.signedDigest}</Bidi>
+                </div>
+                <button type="button" className="btn btn--primary" onClick={() => void handleEmpAction("RUN_E12_CLOSE")} data-testid="e12-close-btn">
+                  {t("emp.e12")}
+                </button>
               </div>
             )}
           </section>
         </div>
-      )}
+
+        <div className="grid-3">
+          <section className="card" data-testid="e02-e03-e04-card">
+            <h2 className="card__title">{t("emp.e02")}</h2>
+            <div className="stack-sm">
+              <div>
+                v<Bidi mono>{String(overview?.employeeOps.productVersion ?? 1)}</Bidi>
+                <button type="button" className="btn" style={{ marginInlineStart: "0.5rem" }} onClick={() => void handleEmpAction("PUBLISH_E02_V2")} data-testid="e02-publish-btn">
+                  {t("emp.e02PublishBtn")}
+                </button>
+              </div>
+              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border-subtle)" }} />
+              <h3 style={{ margin: 0, fontSize: "0.95rem" }}>{t("emp.e03")}</h3>
+              <label className="cluster" style={{ minHeight: "44px" }}>
+                <input type="checkbox" checked={murabahaPossessed} onChange={(e) => setMurabahaPossessed(e.target.checked)} data-testid="e03-possession-checkbox" />
+                <span>{t("emp.e03PossessionCheck")}</span>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleEmpAction("RELEASE_E03_MURABAHA", { possessionVerified: murabahaPossessed })}
+                data-testid="e03-release-btn"
+              >
+                {t("emp.e03ReleaseBtn")}
+              </button>
+              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border-subtle)" }} />
+              <h3 style={{ margin: 0, fontSize: "0.95rem" }}>{t("emp.e04")}</h3>
+              <button type="button" className="btn" onClick={() => void handleEmpAction("PROPOSE_E04_RESTRUCTURE")} data-testid="e04-propose-btn">
+                {t("emp.e04ProposeBtn")}
+              </button>
+              <StatusChip status="POSTED" />
+            </div>
+          </section>
+
+          <section className="card" data-testid="e05-e06-e07-card">
+            <h2 className="card__title">{t("emp.e05")}</h2>
+            <div className="stack-sm">
+              <button type="button" className="btn" onClick={() => void handleEmpAction("FLAG_E05_TIMEOUT")} data-testid="e05-timeout-btn">
+                {t("emp.e05TimeoutBtn")}
+              </button>
+              {overview?.employeeOps.clearingTimeoutCaseId && (
+                <div>
+                  <Bidi mono>{overview.employeeOps.clearingTimeoutCaseId}</Bidi>
+                </div>
+              )}
+              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border-subtle)" }} />
+              <h3 style={{ margin: 0, fontSize: "0.95rem" }}>{t("emp.e06")}</h3>
+              <button type="button" className="btn" onClick={() => void handleEmpAction("REFUND_E06_DISPUTE")} data-testid="e06-refund-btn">
+                {t("emp.e06RefundBtn")}
+              </button>
+              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border-subtle)" }} />
+              <h3 style={{ margin: 0, fontSize: "0.95rem" }}>{t("emp.e07")}</h3>
+              <button type="button" className="btn" onClick={() => void handleEmpAction("RESPOND_E07_SUPPORT")} data-testid="e07-respond-btn">
+                {t("emp.e07DraftBtn")}
+              </button>
+              <StatusChip status="PENDING" />
+            </div>
+          </section>
+
+          <section className="card" data-testid="e16-directory-card">
+            <h2 className="card__title">{t("emp.e16")}</h2>
+            <div className="table-wrap">
+              <table className="ops-table">
+                <thead>
+                  <tr>
+                    <th>{t("table.actor")}</th>
+                    <th>{t("table.role")}</th>
+                    <th>{t("table.branch")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(overview?.employees ?? []).map((emp) => (
+                    <tr key={emp.actorId}>
+                      <td>
+                        <Bidi mono>{emp.actorId}</Bidi>
+                      </td>
+                      <td>
+                        <Bidi mono>{emp.role}</Bidi>
+                      </td>
+                      <td>
+                        <Bidi mono>{emp.branchId}</Bidi>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="cluster">
+              <button type="button" className="btn btn--danger" onClick={() => void handleEmpAction("TEST_SELF_GRANT_E16")} data-testid="e16-self-grant-btn">
+                {t("emp.e16SelfGrantBtn")}
+              </button>
+              <button type="button" className="btn" onClick={() => void handleEmpAction("GRANT_REVOKE_E16")} data-testid="e16-revoke-btn">
+                {t("emp.e16RevokeBtn")}
+              </button>
+            </div>
+          </section>
+        </div>
+
+        {/* EG07 Negative Access & Secrecy Controls */}
+        <section className="card" aria-labelledby="eg07-heading" data-testid="eg07-controls-card">
+          <h2 id="eg07-heading" className="card__title">
+            {t("emp.eg07TestSection")}
+          </h2>
+          <div className="cluster">
+            <button type="button" className="btn btn--danger" onClick={() => void runOutOfScopeTillTest()} data-testid="eg07-out-of-scope-btn">
+              {t("emp.eg07OutOfScopeBtn")}
+            </button>
+            <button type="button" className="btn btn--danger" onClick={() => void runRestrictedProbe("AML_SEARCH")} data-testid="eg07-aml-btn">
+              {t("emp.eg07AmlBtn")}
+            </button>
+            <button type="button" className="btn btn--danger" onClick={() => void runRestrictedProbe("CLOSED_ACCOUNT")} data-testid="eg07-closed-btn">
+              {t("emp.eg07ClosedBtn")}
+            </button>
+          </div>
+          {eg07Result && (
+            <div role="alert" className="alert alert--danger" data-testid="eg07-denial-result">
+              {eg07Result}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

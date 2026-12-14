@@ -30,3 +30,15 @@ export function verifyCatalogParity(): { ok: boolean; missingInAr: string[]; mis
 export function p3Translate(locale: Locale, key: P3TranslationKey): string {
   return P3_CATALOG.locales[locale][key] ?? P3_CATALOG.locales.en[key] ?? key;
 }
+
+export function p3StatusLabel(locale: Locale, code: string): string {
+  const candidate = `status.${code}`;
+  if (candidate in P3_CATALOG.locales.en) {
+    return P3_CATALOG.locales[locale][candidate] ?? P3_CATALOG.locales.en[candidate];
+  }
+  return code;
+}
+
+export function p3BoolLabel(locale: Locale, val: boolean): string {
+  return p3Translate(locale, val ? "common.yes" : "common.no");
+}

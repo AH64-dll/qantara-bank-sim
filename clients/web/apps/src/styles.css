@@ -456,6 +456,12 @@ input[type="checkbox"] {
   gap: 0.45rem;
 }
 
+.alert--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 .alert--danger {
   background: var(--status-rejected-bg);
   color: var(--status-rejected-ink);

@@ -27,6 +27,63 @@ export function Money({ piastres }: { piastres: string | bigint }) {
   );
 }
 
+export function P3Icon({ name }: { name: "flask" | "clock" | "check" | "shield" | "x" | "undo" | "alert" }) {
+  const stroke = "currentColor";
+  if (name === "flask") {
+    return (
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <path d="M9 3h6M10 3v5l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3" />
+      </svg>
+    );
+  }
+  if (name === "clock") {
+    return (
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    );
+  }
+  if (name === "check") {
+    return (
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <circle cx="12" cy="12" r="9" />
+        <path d="m9 12 2 2 4-4" />
+      </svg>
+    );
+  }
+  if (name === "shield") {
+    return (
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z" />
+        <path d="m9 12 2 2 4-4" />
+      </svg>
+    );
+  }
+  if (name === "undo") {
+    return (
+      <svg className="rtl-mirror" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <path d="M9 14 4 9l5-5" />
+        <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+      </svg>
+    );
+  }
+  if (name === "alert") {
+    return (
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+        <path d="M12 9v4M12 17h.01" />
+        <path d="M10.3 3.9 2.5 17.3A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.7L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.2">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m15 9-6 6M9 9l6 6" />
+    </svg>
+  );
+}
+
 export function StatusChip({
   status,
   testId
@@ -44,9 +101,19 @@ export function StatusChip({
     REVERSED: "payment.reversed",
     UNKNOWN: "payment.unknown"
   } as const;
+  const iconMap: Record<P3Receipt["status"] | "PENDING", "clock" | "check" | "shield" | "x" | "undo" | "alert"> = {
+    AWAITING_APPROVAL: "clock",
+    PENDING: "clock",
+    POSTED: "check",
+    SETTLED: "shield",
+    REJECTED: "x",
+    REVERSED: "undo",
+    UNKNOWN: "alert"
+  };
   return (
     <span className={`status-badge status-badge--${status}`} data-testid={testId}>
-      {t(keyMap[status])}
+      <P3Icon name={iconMap[status]} />
+      <span>{t(keyMap[status])}</span>
     </span>
   );
 }
@@ -168,7 +235,7 @@ export function ReceiptPanel({
         <div className="kv-item">
           <dt>{t("receipt.division")}</dt>
           <dd>
-            <Bidi mono>{receipt.division}</Bidi> · <Bidi mono>{receipt.policyVersion}</Bidi>
+            <Bidi mono>{`${receipt.division} · ${receipt.policyVersion}`}</Bidi>
           </dd>
         </div>
         <div className="kv-item">
@@ -202,13 +269,11 @@ export function ReconnectPanel({
   clientInstructionId,
   idempotencyKey,
   onCheckStatus,
-  onRetrySameKey,
   testId = "p3-reconnect-panel"
 }: {
   clientInstructionId: string;
   idempotencyKey: string;
   onCheckStatus: () => void;
-  onRetrySameKey?: () => void;
   testId?: string;
 }) {
   const { t } = useP3();
@@ -231,11 +296,6 @@ export function ReconnectPanel({
         <button type="button" className="btn btn--primary" onClick={onCheckStatus} data-testid={`${testId}-check-btn`}>
           {t("reconnect.checkStatus")}
         </button>
-        {onRetrySameKey && (
-          <button type="button" className="btn" onClick={onRetrySameKey} data-testid={`${testId}-retry-btn`}>
-            {t("reconnect.retrySameKey")}
-          </button>
-        )}
       </div>
     </section>
   );
@@ -271,7 +331,8 @@ export function P3Shell({
         <div className="env-banner__inner">
           <div className="env-banner__identity">
             <span className="env-banner__pill" data-testid="simulation-label">
-              {t("environment.simulated")}
+              <P3Icon name="flask" />
+              <span>{t("environment.simulated")}</span>
             </span>
             <Bidi mono>{t("environment.name")}</Bidi>
             {overview && (
@@ -323,8 +384,14 @@ export function P3Shell({
               <div className="cluster" data-testid="active-session-bar">
                 <span>
                   {t("nav.signedInAs")}: <strong>{locale === "ar" ? session.displayNameAr : session.displayNameEn}</strong>{" "}
-                  (<Bidi mono>{session.actorId}</Bidi> · <Bidi mono>{session.branchId}</Bidi>)
+                  <Bidi mono>{`(${session.actorId} · ${session.branchId})`}</Bidi>
                 </span>
+                {overview && (
+                  <span className="status-badge status-badge--PENDING" data-testid="s01-assigned-pill">
+                    {t("s01.pendingCount")}: <Bidi mono>{String(overview.assignedTaskCount)}</Bidi> ·{" "}
+                    {t("s01.lastUpdate")}: <Bidi mono>{overview.lastUpdatedUtc}</Bidi>
+                  </span>
+                )}
                 <button type="button" className="btn" onClick={() => void refreshState()} data-testid="sync-activity-btn">
                   {t("s03.reconnectSync")}
                 </button>
@@ -378,6 +445,24 @@ export function P3Shell({
       )}
 
       <main id="main-content" tabIndex={-1} className="main-wrap">
+        {session && overview && overview.activity.length > 0 && (
+          <section className="card no-print" aria-label={t("s03.inboxTitle")} data-testid="s03-activity-inbox">
+            <div className="card__header">
+              <h2 className="card__title">{t("s03.inboxTitle")}</h2>
+              <span className="status-badge status-badge--POSTED">
+                <P3Icon name="check" />
+                <span>{overview.activity.length}</span>
+              </span>
+            </div>
+            <div className="cluster" style={{ fontSize: "0.8125rem" }}>
+              {overview.activity.slice(-3).map((ev) => (
+                <span key={ev.eventId} className="metric-box" style={{ padding: "0.4rem 0.65rem" }}>
+                  <Bidi mono>{ev.eventId}</Bidi> · {locale === "ar" ? ev.summaryAr : ev.summaryEn}
+                </span>
+              ))}
+            </div>
+          </section>
+        )}
         {children}
       </main>
 

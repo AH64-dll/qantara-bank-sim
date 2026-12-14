@@ -105,6 +105,7 @@ export interface PayrollBatchRecord {
   revision: number;
   status: "AWAITING_APPROVAL" | "POSTED" | "SETTLED" | "REJECTED";
   debitAccountId: string;
+  debitAccountMasked: string;
   creditAccountId: string;
   amountPiastres: string;
   feesPiastres: string;
@@ -159,7 +160,8 @@ export interface ComplaintRecord {
   referenceSlaDays: number;
   responseSlaDays: number;
   objectionSlaDays: number;
-  customerSafeNote: string;
+  customerSafeNoteEn: string;
+  customerSafeNoteAr: string;
   secondReviewerId: string | null;
 }
 
@@ -167,6 +169,8 @@ export interface SnapshotOverview {
   runMode: string;
   businessDate: string;
   policyVersion: string;
+  assignedTaskCount: number;
+  lastUpdatedUtc: string;
   positions: Record<string, PositionSnapshot>;
   entries: LedgerEntryRecord[];
   payrollBatches: PayrollBatchRecord[];
@@ -187,7 +191,7 @@ export interface SnapshotOverview {
     netDebitPiastres: string;
     disputeId: string | null;
     disputeStatus: string;
-  };
+  } | null;
   bills: Array<{
     billId: string;
     supplierNameEn: string;
@@ -210,7 +214,7 @@ export interface SnapshotOverview {
     limitPiastres: string;
     utilizedPiastres: string;
     availablePiastres: string;
-  };
+  } | null;
   closeSnapshot: {
     periodId: string;
     cleanCloseBlocked: boolean;
@@ -232,10 +236,18 @@ export interface SnapshotOverview {
     branchId: string;
     revokedPrevious: boolean;
   }>;
+  employeeOps: {
+    productVersion: number;
+    murabahaPossessionVerified: boolean;
+    clearingTimeoutCaseId: string | null;
+    disputeRefundCount: number;
+    vaultReleases: Array<{ releaseId: string; amountPiastres: string; witness1: string; witness2: string }>;
+  };
   activity: Array<{
     seq: number;
     eventId: string;
     kind: string;
+    scopeBranch: string | null;
     businessDate: string;
     timestampUtc: string;
     summaryEn: string;
@@ -243,10 +255,7 @@ export interface SnapshotOverview {
   }>;
 }
 
-async function requestJson<T>(
-  url: string,
-  init: RequestInit = {}
-): Promise<ApiResult<T>> {
+async function requestJson<T>(url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
   try {
     const headers = new Headers(init.headers ?? {});
     if (init.body && !headers.has("Content-Type")) {
@@ -282,11 +291,7 @@ async function requestJson<T>(
         networkError: resp.status >= 502
       };
     }
-    return {
-      ok: true,
-      status: resp.status,
-      data: parsed as unknown as T
-    };
+    return { ok: true, status: resp.status, data: parsed as unknown as T };
   } catch {
     return {
       ok: false,
@@ -437,6 +442,11 @@ export const p3Api = {
       method: "POST",
       body: JSON.stringify({ tillId })
     }),
+  releaseVault: (witness1: string, witness2: string, amountPiastres: string) =>
+    requestJson<{ messageEn: string; messageAr: string }>("/api/v1/p3/branch/vault", {
+      method: "POST",
+      body: JSON.stringify({ witness1, witness2, amountPiastres })
+    }),
   kioskWithdraw: (
     payload: { amountPiastres: string; uncertainDispense?: boolean; clientInstructionId: string },
     idempotencyKey: string
@@ -451,9 +461,22 @@ export const p3Api = {
     ),
   eg07Probe: (probe: "AML_SEARCH" | "CLOSED_ACCOUNT") =>
     requestJson<{ allowed: boolean }>(`/api/v1/p3/restricted/${probe.toLowerCase()}`),
-  employeeAction: (action: "ACTIVATE_E01" | "TEST_SELF_GRANT_E16" | "RUN_E12_CLOSE") =>
+  employeeAction: (
+    action:
+      | "ACTIVATE_E01"
+      | "PUBLISH_E02_V2"
+      | "RELEASE_E03_MURABAHA"
+      | "PROPOSE_E04_RESTRUCTURE"
+      | "FLAG_E05_TIMEOUT"
+      | "REFUND_E06_DISPUTE"
+      | "RESPOND_E07_SUPPORT"
+      | "TEST_SELF_GRANT_E16"
+      | "GRANT_REVOKE_E16"
+      | "RUN_E12_CLOSE",
+    extra?: Record<string, unknown>
+  ) =>
     requestJson<{ messageEn: string; messageAr: string }>("/api/v1/p3/employee/action", {
       method: "POST",
-      body: JSON.stringify({ action })
+      body: JSON.stringify({ action, ...(extra ?? {}) })
     })
 };

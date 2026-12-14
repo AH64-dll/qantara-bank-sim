@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useP3 } from "../P3Context.js";
+import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api, type P3Receipt } from "../p3api.js";
 import {
   applyAuthoritativeLookup,
@@ -27,7 +28,8 @@ export function CorporateBankingApp() {
   const [faultArmed, setFaultArmed] = useState(false);
 
   const corpAcct = overview?.positions["acct-corp-01"];
-  const pendingBatch = overview?.payrollBatches.find((b) => b.clientInstructionId === clientInstructionId) ?? overview?.payrollBatches[0];
+  const pendingBatch =
+    overview?.payrollBatches.find((b) => b.clientInstructionId === clientInstructionId) ?? overview?.payrollBatches[0];
 
   const handlePrepare = async () => {
     if (!payrollPiastres) return;
@@ -63,6 +65,7 @@ export function CorporateBankingApp() {
       pendingBatch.idempotencyKey
     );
     if (res.ok && res.data) {
+      setFaultArmed(false);
       setReceipt(res.data.receipt);
       setInstState((prev) =>
         applyAuthoritativeLookup(prev, {
@@ -74,6 +77,7 @@ export function CorporateBankingApp() {
       );
       await refreshState();
     } else if (res.networkError) {
+      setFaultArmed(false);
       setInstState((prev) => markTransportUncertain(prev, res.error?.code));
       announce(t("payment.unknown"));
     } else {
@@ -129,9 +133,14 @@ export function CorporateBankingApp() {
     <div className="stack-md" data-testid="corporate-banking-app">
       {corpAcct && (
         <section className="card" aria-labelledby="corp-acct-heading" data-testid="corp-account-summary">
-          <h2 id="corp-acct-heading" className="card__title">
-            {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} (<Bidi mono>{corpAcct.maskedId}</Bidi>)
-          </h2>
+          <div className="card__header">
+            <h2 id="corp-acct-heading" className="card__title">
+              {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} (<Bidi mono>{corpAcct.maskedId}</Bidi>)
+            </h2>
+            <span style={{ fontSize: "0.8125rem" }}>
+              {t("account.freshness")}: <Bidi mono>{corpAcct.asOfUtc}</Bidi>
+            </span>
+          </div>
           <div className="grid-3">
             <div className="metric-box metric-box--primary">
               <div className="metric-box__label">{t("account.available")}</div>
@@ -192,6 +201,12 @@ export function CorporateBankingApp() {
         {pendingBatch && (
           <dl className="kv-grid" data-testid="s02-review-details">
             <div className="kv-item">
+              <dt>{t("receipt.debitMasked")}</dt>
+              <dd>
+                <Bidi mono>{pendingBatch.debitAccountMasked}</Bidi>
+              </dd>
+            </div>
+            <div className="kv-item">
               <dt>{t("receipt.instructionRef")}</dt>
               <dd data-testid="c02-batch-id">
                 <Bidi mono>{pendingBatch.batchId}</Bidi>
@@ -216,6 +231,12 @@ export function CorporateBankingApp() {
               </dd>
             </div>
             <div className="kv-item">
+              <dt>{t("s02.fees")}</dt>
+              <dd>
+                <Money piastres={pendingBatch.feesPiastres} />
+              </dd>
+            </div>
+            <div className="kv-item">
               <dt>{t("receipt.businessDate")}</dt>
               <dd data-testid="c02-business-date">
                 <Bidi mono>{pendingBatch.businessDate}</Bidi>
@@ -224,9 +245,13 @@ export function CorporateBankingApp() {
             <div className="kv-item">
               <dt>{t("receipt.division")}</dt>
               <dd>
-                <Bidi mono>{pendingBatch.division}</Bidi> · rev <Bidi mono>{pendingBatch.revision}</Bidi> · preparer{" "}
-                <Bidi mono>{pendingBatch.preparerActorId}</Bidi>
+                <Bidi mono>{pendingBatch.division}</Bidi> · {t("s02.revisionLabel")} <Bidi mono>{pendingBatch.revision}</Bidi> ·{" "}
+                {t("s02.preparerLabel")} <Bidi mono>{pendingBatch.preparerActorId}</Bidi>
               </dd>
+            </div>
+            <div className="kv-item">
+              <dt>{t("s02.requiredApprovals")}</dt>
+              <dd>{t("s02.dualControlRule")}</dd>
             </div>
           </dl>
         )}
@@ -236,10 +261,10 @@ export function CorporateBankingApp() {
             <table className="ops-table" data-testid="c02-items-table">
               <thead>
                 <tr>
-                  <th>Item</th>
+                  <th>{t("table.item")}</th>
                   <th>{t("receipt.creditMasked")}</th>
                   <th>{t("receipt.amount")}</th>
-                  <th>Status</th>
+                  <th>{t("table.status")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -255,7 +280,7 @@ export function CorporateBankingApp() {
                       <Money piastres={item.amountPiastres} />
                     </td>
                     <td>
-                      <Bidi mono>{item.status}</Bidi>
+                      <span>{p3StatusLabel(locale, item.status)}</span>
                       {item.failureReasonEn && (
                         <span> — {locale === "ar" ? item.failureReasonAr : item.failureReasonEn}</span>
                       )}
@@ -278,7 +303,6 @@ export function CorporateBankingApp() {
             clientInstructionId={pendingBatch?.clientInstructionId ?? instState.clientInstructionId}
             idempotencyKey={pendingBatch?.idempotencyKey ?? instState.idempotencyKey}
             onCheckStatus={() => void handleCheckStatus()}
-            onRetrySameKey={() => void handleApprove()}
             testId="c02-reconnect-panel"
           />
         )}
@@ -315,7 +339,7 @@ export function CorporateBankingApp() {
           </button>
           {faultArmed && (
             <span className="status-badge status-badge--UNKNOWN" data-testid="c02-fault-armed-status">
-              FAULT ARMED
+              {t("c02.faultArmedBadge")}
             </span>
           )}
           {session.actorId === "corp-prep" && pendingBatch?.status === "AWAITING_APPROVAL" && (
@@ -351,7 +375,7 @@ export function CorporateBankingApp() {
           {(overview?.mandateChanges ?? []).map((m) => (
             <div key={m.requestId} className="metric-box" data-testid={`c01-req-${m.requestId}`}>
               <Bidi mono>{m.requestId}</Bidi> · <Bidi mono>{m.proposedActorId}</Bidi> ·{" "}
-              <Bidi mono>{m.status}</Bidi> · rights: <Bidi mono>{String(m.grantsNewRights)}</Bidi>
+              {p3StatusLabel(locale, m.status)} · {t("c01.grantsRightsLabel")}: <strong>{p3BoolLabel(locale, m.grantsNewRights)}</strong>
             </div>
           ))}
         </section>
@@ -414,10 +438,10 @@ export function CorporateBankingApp() {
           <table className="ops-table" data-testid="c03-suppliers-table">
             <thead>
               <tr>
-                <th>Item</th>
+                <th>{t("table.item")}</th>
                 <th>{t("receipt.creditMasked")}</th>
                 <th>{t("receipt.amount")}</th>
-                <th>Status</th>
+                <th>{t("table.status")}</th>
               </tr>
             </thead>
             <tbody>
