@@ -42,6 +42,10 @@ jobs:
             evidence/${{ matrix.ticket }}/*/result
             evidence/${{ matrix.ticket }}/*/pass-*
             evidence/${{ matrix.ticket }}/*/report.json
+            evidence/${{ matrix.ticket }}/*/vectors.json
+            evidence/${{ matrix.ticket }}/*/junit-before.json
+            evidence/${{ matrix.ticket }}/*/junit-after.json
+            evidence/${{ matrix.ticket }}/*/recovery.log
             evidence/${{ matrix.ticket }}/*/playwright-results.json
             evidence/${{ matrix.ticket }}/*/design-check.json
             evidence/${{ matrix.ticket }}/*/*.sha256

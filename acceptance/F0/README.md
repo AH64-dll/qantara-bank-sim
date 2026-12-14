@@ -55,3 +55,24 @@ time zone, or implementation-specific parsing quirks.
 ```sh
 python3 -m json.tool acceptance/F0/cases.json > /dev/null
 ```
+
+## Signed close interoperability
+
+Run `./verify F0` from the repository root. The suite also checks the four
+documented API examples, including the Branch B shortage against the independent
+payroll fixture. Each clean build runs 191 decode vectors and 32 signed close
+cases per language. See `vectors.json` under the run's evidence directory for
+the expected and observed snapshot decisions.
+
+`day.mjs` creates disposable Ed25519 keys and a separate trusted context
+for each synthetic test. Java, Go and TypeScript receive the public key.
+They verify the signed document against the expected run, period, date,
+revision, cutoff, policy, source digest, signer, key ID and ordered active
+books. Four positive examples cover conventional, Islamic, dual-book and
+zero-activity days. The negative examples include correctly signed documents
+with invalid accounting or mismatched context. The dual-book case uses
+18,446,744,073,709,551,616 piastres to detect integer truncation.
+
+The build compares decision files across clean runs. Keys and signatures
+change between runs. The header and digest are fixtures. D2 must derive the
+trusted values from the sealed period and authorized key registry.
