@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+javac -version
+
+echo "P2 candidate · ORG-1 · EG04 EG12 · Finance and product governance review pending"
+sha256sum acceptance/fixtures/dual-book.json db/products/contracts/*.sql
+
+# 1. Isolated PostgreSQL stack with all migrations (001..061)
+source deploy/local/test-db
+export BANK_P2_STATE="$PWD/$EVIDENCE/p2-state.properties"
+
+# 2. Pre-restart P2 dual-book acceptance suite (AC03, AC04, CR01-CR03, CD02, IS01, SV02, EG04, EG12)
+./gradlew test \
+    --tests 'bank.products.ConventionalProductsAcceptanceTest' \
+    --tests 'bank.products.IslamicMurabahaAcceptanceTest' \
+    --tests 'bank.products.CollectionsAndRecoveryAcceptanceTest' \
+    --rerun-tasks
+python3 acceptance/junit_evidence.py before \
+    bank.products.ConventionalProductsAcceptanceTest \
+    bank.products.IslamicMurabahaAcceptanceTest \
+    bank.products.CollectionsAndRecoveryAcceptanceTest
+
+# 3. Restart PostgreSQL and replay dual-book accruals & collections
+bank_stack restart
+BANK_P2_REPLAY=yes ./gradlew test \
+    --tests 'bank.products.CollectionsAndRecoveryAcceptanceTest.dualBookAccrualAndCollectionSurvivePostgresRestartWithUnchangedTermsAndBalances' \
+    --rerun-tasks
+python3 acceptance/junit_evidence.py after \
+    bank.products.CollectionsAndRecoveryAcceptanceTest
+
+test -s "$EVIDENCE/p2-report.json"
+find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE/build.sha256"
+echo 'Verified P2 dual-book financing, deposits, Murabaha custody/sale, EG04/EG12 controls, collections and restart replay'

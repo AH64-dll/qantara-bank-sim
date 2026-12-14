@@ -1,0 +1,528 @@
+package bank.products.conventional;
+
+import bank.access.AccessService;
+import bank.accounting.AccountingException;
+import bank.accounting.Book;
+import bank.accounting.JournalKind;
+import bank.accounting.LedgerService;
+import bank.accounting.LineDetailRef;
+import bank.accounting.PeriodRecord;
+import bank.accounting.PostingLine;
+import bank.accounting.PostingRequest;
+import bank.accounting.PostingResult;
+import bank.accounting.Side;
+import bank.products.common.ProductErrorCode;
+import bank.products.common.ProductException;
+import bank.products.common.ProductGovernance;
+import bank.products.common.ProductGovernance.AccountInfo;
+import bank.products.common.ProductModels.AccrualResult;
+import bank.products.common.ProductModels.ContractView;
+import bank.products.common.ProductModels.ProductContext;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Date;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Conventional deposit products (Book CONV only):
+ * - AC03 Savings (J02, J06): accrue on eligible daily balance, credit on scheduled date idempotently.
+ * - AC04 Fixed term deposit (J06): fund from current (2010 -> 2030), accrue simple actual/365
+ *   (5010 -> 2040), mature or renew with consent, and reject unscheduled break without quoted settlement.
+ */
+public final class ConventionalDepositService {
+
+    private static final BigDecimal DAYS_365 = BigDecimal.valueOf(365);
+    private final ProductGovernance gov;
+
+    public ConventionalDepositService(AccessService accessService) {
+        this.gov = new ProductGovernance(Objects.requireNonNull(accessService, "accessService"));
+    }
+
+    /**
+     * Opens an AC03 savings contract linked to a conventional savings account.
+     */
+    public ContractView openSavingsContract(
+            Connection conn,
+            ProductContext ctx,
+            String contractRef,
+            UUID templateId,
+            UUID savingsAccountId,
+            UUID obligorPersonId,
+            BigDecimal annualRate,
+            LocalDate startDate) throws SQLException {
+        validateBasicArgs(ctx, contractRef, annualRate, startDate);
+        Objects.requireNonNull(obligorPersonId, "obligorPersonId");
+
+        AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), savingsAccountId, Book.CONV, ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "AC03", Book.CONV, acct.branchId(), startDate);
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_ORIGINATE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.CONV, null);
+
+        Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        UUID contractId = UUID.nameUUIDFromBytes(("ac03:" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
+        String termsDigest = ProductGovernance.sha256Hex("AC03|" + contractRef + "|" + templateId + "|" + annualRate.stripTrailingZeros());
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO products.contract (
+                    run, id, contract_ref, template, account, book, branch, product_code,
+                    obligor_person, principal, limit_amount, rate, basis, starts, state,
+                    terms_digest, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'AC03', ?, 0, 0, ?, 'ACTUAL_365', ?, 'ACTIVE', ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, contractId);
+            ps.setString(3, contractRef);
+            ps.setObject(4, templateId);
+            ps.setObject(5, acct.id());
+            ps.setObject(6, acct.branchId());
+            ps.setObject(7, obligorPersonId);
+            ps.setBigDecimal(8, annualRate);
+            ps.setDate(9, Date.valueOf(startDate));
+            ps.setString(10, termsDigest);
+            ps.setObject(11, ctx.actorId());
+            ps.setObject(12, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
+    }
+
+    /**
+     * Accrues AC03 savings interest for {@code accrualDate} on {@code eligibleBalancePiastres}
+     * over {@code days} (default 1) via J06 (5010 -> 2040). Idempotent per (contract, accrualDate).
+     */
+    public AccrualResult accrueSavingsInterest(
+            Connection conn,
+            ProductContext ctx,
+            UUID contractId,
+            LocalDate accrualDate,
+            long eligibleBalancePiastres,
+            int days) throws SQLException {
+        Objects.requireNonNull(accrualDate, "accrualDate");
+        if (eligibleBalancePiastres <= 0 || days <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
+                    "eligibleBalancePiastres and days must be positive");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), true);
+        if (!"AC03".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Contract is not a conventional AC03 savings contract");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
+
+        Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), contractId, accrualDate, "SAVINGS_ACCRUAL");
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+
+        long interestPiastres = computeSimpleInterestActual365(eligibleBalancePiastres, c.rate(), days);
+        if (interestPiastres <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "interest",
+                    "Computed interest rounds to zero piastres");
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        PostingResult posted = postJ06(conn, ctx, period, "ac03:accrue:" + contractId + ":" + accrualDate,
+                "AC03:ACCRUE:" + c.contractRef(),
+                List.of(
+                        PostingLine.forGl("5010", Book.CONV, c.branchId(), Side.D, interestPiastres, LineDetailRef.contract(contractId)),
+                        PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.C, interestPiastres, LineDetailRef.contract(contractId))
+                ));
+        recordAccrualLog(conn, ctx, contractId, accrualDate, "SAVINGS_ACCRUAL", interestPiastres, posted.journalId());
+        updateAccruedIncome(conn, ctx, contractId, c.accruedIncomePiastres() + interestPiastres);
+        return new AccrualResult(contractId, accrualDate, "SAVINGS_ACCRUAL", interestPiastres, posted.journalId(), false);
+    }
+
+    /**
+     * Credits accrued AC03 savings interest to customer savings deposit (2040 -> 2020) on {@code creditDate}.
+     * Replaying the cutoff date cannot double-credit.
+     */
+    public AccrualResult creditSavingsInterest(
+            Connection conn,
+            ProductContext ctx,
+            UUID contractId,
+            LocalDate creditDate) throws SQLException {
+        Objects.requireNonNull(creditDate, "creditDate");
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), true);
+        if (!"AC03".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Contract is not a conventional AC03 savings contract");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV,
+                c.accruedIncomePiastres());
+
+        Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), contractId, creditDate, "SAVINGS_CREDIT");
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        if (c.accruedIncomePiastres() <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "accruedIncome",
+                    "No accrued savings interest to credit");
+        }
+
+        long creditAmt = c.accruedIncomePiastres();
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        PostingResult posted = postJ06(conn, ctx, period, "ac03:credit:" + contractId + ":" + creditDate,
+                "AC03:CREDIT:" + c.contractRef(),
+                List.of(
+                        PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.D, creditAmt, LineDetailRef.contract(contractId)),
+                        PostingLine.forAccount("2020", Book.CONV, c.branchId(), c.accountId(), Side.C, creditAmt)
+                ));
+        recordAccrualLog(conn, ctx, contractId, creditDate, "SAVINGS_CREDIT", creditAmt, posted.journalId());
+        updateAccruedIncome(conn, ctx, contractId, 0L);
+        return new AccrualResult(contractId, creditDate, "SAVINGS_CREDIT", creditAmt, posted.journalId(), false);
+    }
+
+    /**
+     * Opens an AC04 fixed-term deposit funded from the customer's conventional current account
+     * via J06 (2010 -> 2030).
+     */
+    public ContractView openTermDeposit(
+            Connection conn,
+            ProductContext ctx,
+            String contractRef,
+            UUID templateId,
+            UUID fundingCurrentAccountId,
+            UUID obligorPersonId,
+            UUID obligorCompanyId,
+            long principalPiastres,
+            BigDecimal annualRate,
+            LocalDate startDate,
+            LocalDate maturityDate) throws SQLException {
+        validateBasicArgs(ctx, contractRef, annualRate, startDate);
+        Objects.requireNonNull(maturityDate, "maturityDate");
+        if (principalPiastres <= 0 || !maturityDate.isAfter(startDate)) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "principal",
+                    "Positive principal and maturityDate after startDate are required");
+        }
+        if ((obligorPersonId == null) == (obligorCompanyId == null)) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "obligor",
+                    "Exactly one obligor is required");
+        }
+
+        AccountInfo acct = gov.requireActiveAccount(conn, ctx.runId(), fundingCurrentAccountId, Book.CONV, ctx.correlationId());
+        gov.requireEligibleTemplateForOrigination(conn, ctx, templateId, "AC04", Book.CONV, acct.branchId(), startDate);
+        var grant = gov.requireGrant(conn, ctx, ProductGovernance.ACTION_ORIGINATE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, "ACCOUNT", acct.id(), acct.branchId(), Book.CONV, principalPiastres);
+
+        Optional<ContractView> existing = ProductGovernance.findContractByRef(conn, ctx.runId(), contractRef);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        UUID contractId = UUID.nameUUIDFromBytes(("ac04:" + ctx.runId() + ":" + contractRef).getBytes(StandardCharsets.UTF_8));
+        String termsDigest = ProductGovernance.sha256Hex("AC04|" + contractRef + "|" + principalPiastres + "|"
+                + annualRate.stripTrailingZeros() + "|" + startDate + "|" + maturityDate);
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO products.contract (
+                    run, id, contract_ref, template, account, book, branch, product_code,
+                    obligor_person, obligor_company, principal, limit_amount, rate, basis,
+                    starts, ends, state, terms_digest, actor, correlation
+                ) VALUES (?, ?, ?, ?, ?, 'CONV', ?, 'AC04', ?, ?, ?, 0, ?, 'ACTUAL_365', ?, ?, 'ACTIVE', ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, contractId);
+            ps.setString(3, contractRef);
+            ps.setObject(4, templateId);
+            ps.setObject(5, acct.id());
+            ps.setObject(6, acct.branchId());
+            ps.setObject(7, obligorPersonId);
+            ps.setObject(8, obligorCompanyId);
+            ps.setLong(9, principalPiastres);
+            ps.setBigDecimal(10, annualRate);
+            ps.setDate(11, Date.valueOf(startDate));
+            ps.setDate(12, Date.valueOf(maturityDate));
+            ps.setString(13, termsDigest);
+            ps.setObject(14, ctx.actorId());
+            ps.setObject(15, ctx.correlationId());
+            ps.executeUpdate();
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        PostingResult posted = postJ06(conn, ctx, period, "ac04:open:" + contractId,
+                "AC04:OPEN:" + contractRef,
+                List.of(
+                        PostingLine.forAccount("2010", Book.CONV, acct.branchId(), acct.id(), Side.D, principalPiastres),
+                        PostingLine.forGl("2030", Book.CONV, acct.branchId(), Side.C, principalPiastres, LineDetailRef.contract(contractId))
+                ));
+        if (!posted.idempotentReplay()) {
+            gov.reserveDailyCapIfPresent(conn, ctx, grant, ProductGovernance.ACTION_ORIGINATE_CONTRACT,
+                    ProductGovernance.PURPOSE_PRODUCT_ORIGINATION, principalPiastres);
+        }
+        return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
+    }
+
+    /**
+     * Accrues AC04 fixed-term interest (simple actual/365) via J06 (5010 -> 2040).
+     * Example (PRODUCTS.md): 36,500 EGP @ 5% for 20 days = 100 EGP (10,000 piastres) exact.
+     * Idempotent per (contract, accrualDate).
+     */
+    public AccrualResult accrueTermInterest(
+            Connection conn,
+            ProductContext ctx,
+            UUID contractId,
+            LocalDate accrualDate,
+            int daysElapsed) throws SQLException {
+        Objects.requireNonNull(accrualDate, "accrualDate");
+        if (daysElapsed <= 0) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "daysElapsed",
+                    "daysElapsed must be positive");
+        }
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), true);
+        if (!"AC04".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Contract is not a conventional AC04 term deposit");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV, null);
+
+        Optional<AccrualResult> replay = findAccrualLog(conn, ctx.runId(), contractId, accrualDate, "TERM_ACCRUAL");
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "Term deposit is not ACTIVE");
+        }
+
+        long interestPiastres = computeSimpleInterestActual365(c.principalPiastres(), c.rate(), daysElapsed);
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        PostingResult posted = postJ06(conn, ctx, period, "ac04:accrue:" + contractId + ":" + accrualDate,
+                "AC04:ACCRUE:" + c.contractRef(),
+                List.of(
+                        PostingLine.forGl("5010", Book.CONV, c.branchId(), Side.D, interestPiastres, LineDetailRef.contract(contractId)),
+                        PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.C, interestPiastres, LineDetailRef.contract(contractId))
+                ));
+        recordAccrualLog(conn, ctx, contractId, accrualDate, "TERM_ACCRUAL", interestPiastres, posted.journalId());
+        updateAccruedIncome(conn, ctx, contractId, c.accruedIncomePiastres() + interestPiastres);
+        return new AccrualResult(contractId, accrualDate, "TERM_ACCRUAL", interestPiastres, posted.journalId(), false);
+    }
+
+    /**
+     * Matures an AC04 fixed-term deposit on or after maturityDate, paying principal + accrued interest
+     * via J06 (2030 -> 2010 and 2040 -> 2010) with no renewal or withholding.
+     * Example (PRODUCTS.md): 36,500 principal + 100 accrued = 36,600 EGP paid to current account.
+     */
+    public ContractView matureTermDeposit(
+            Connection conn,
+            ProductContext ctx,
+            UUID contractId,
+            LocalDate maturityBusinessDate) throws SQLException {
+        Objects.requireNonNull(maturityBusinessDate, "maturityBusinessDate");
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), true);
+        if (!"AC04".equals(c.productCode()) || c.book() != Book.CONV) {
+            throw new ProductException(ProductErrorCode.INVALID_BOOK, ctx.correlationId(), "contractId",
+                    "Contract is not a conventional AC04 term deposit");
+        }
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV,
+                c.principalPiastres() + c.accruedIncomePiastres());
+
+        if ("MATURED".equals(c.state())) {
+            return c;
+        }
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "Term deposit cannot mature from state " + c.state());
+        }
+        if (c.ends() != null && maturityBusinessDate.isBefore(c.ends())) {
+            throw new ProductException(ProductErrorCode.UNQUOTED_BREAK_REJECTED, ctx.correlationId(), "maturityDate",
+                    "Term deposit has not matured (" + c.ends() + "); early exit requires quoted settlement");
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        long principal = c.principalPiastres();
+        long accrued = c.accruedIncomePiastres();
+        if (accrued > 0) {
+            postJ06(conn, ctx, period, "ac04:mature-int:" + contractId, "AC04:MATURE_INT:" + c.contractRef(),
+                    List.of(
+                            PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.D, accrued, LineDetailRef.contract(contractId)),
+                            PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.C, accrued)
+                    ));
+        }
+        postJ06(conn, ctx, period, "ac04:mature-prin:" + contractId, "AC04:MATURE_PRIN:" + c.contractRef(),
+                List.of(
+                        PostingLine.forGl("2030", Book.CONV, c.branchId(), Side.D, principal, LineDetailRef.contract(contractId)),
+                        PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.C, principal)
+                ));
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET state = 'MATURED', accrued_income = 0, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setObject(1, ctx.actorId());
+            ps.setObject(2, ctx.correlationId());
+            ps.setObject(3, ctx.runId());
+            ps.setObject(4, contractId);
+            ps.executeUpdate();
+        }
+        return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
+    }
+
+    /**
+     * Breaks an AC04 fixed-term deposit before maturity.
+     * Per PRODUCTS.md AC04: strictly rejects unscheduled break without an explicit quoted settlement!
+     */
+    public ContractView breakTermDeposit(
+            Connection conn,
+            ProductContext ctx,
+            UUID contractId,
+            String quoteRef,
+            Long quotedInterestPayoutPiastres) throws SQLException {
+        ContractView c = ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), true);
+        gov.requireGrant(conn, ctx, ProductGovernance.ACTION_SERVICE_CONTRACT,
+                ProductGovernance.PURPOSE_PRODUCT_SERVICING, "ACCOUNT", c.accountId(), c.branchId(), Book.CONV,
+                c.principalPiastres());
+
+        if (quoteRef == null || quoteRef.isBlank() || quotedInterestPayoutPiastres == null || quotedInterestPayoutPiastres < 0) {
+            throw new ProductException(ProductErrorCode.UNQUOTED_BREAK_REJECTED, ctx.correlationId(), "quoteRef",
+                    "Unscheduled AC04 term deposit break rejected without an approved quoted settlement (PRODUCTS.md AC04)");
+        }
+        if ("BROKEN".equals(c.state())) {
+            return c;
+        }
+        if (!"ACTIVE".equals(c.state())) {
+            throw new ProductException(ProductErrorCode.INVALID_STATE, ctx.correlationId(), "state",
+                    "Term deposit is not ACTIVE");
+        }
+        if (quotedInterestPayoutPiastres > c.accruedIncomePiastres()) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "quotedInterestPayoutPiastres",
+                    "Quoted break interest cannot exceed accrued interest");
+        }
+
+        PeriodRecord period = gov.requireOpenPeriod(conn, ctx);
+        long forfeited = c.accruedIncomePiastres() - quotedInterestPayoutPiastres;
+        if (quotedInterestPayoutPiastres > 0) {
+            postJ06(conn, ctx, period, "ac04:break-int:" + contractId, "AC04:BREAK_INT:" + quoteRef,
+                    List.of(
+                            PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.D, quotedInterestPayoutPiastres, LineDetailRef.contract(contractId)),
+                            PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.C, quotedInterestPayoutPiastres)
+                    ));
+        }
+        if (forfeited > 0) {
+            postJ06(conn, ctx, period, "ac04:break-forfeit:" + contractId, "AC04:BREAK_FORFEIT:" + quoteRef,
+                    List.of(
+                            PostingLine.forGl("2040", Book.CONV, c.branchId(), Side.D, forfeited, LineDetailRef.contract(contractId)),
+                            PostingLine.forGl("5010", Book.CONV, c.branchId(), Side.C, forfeited, LineDetailRef.contract(contractId))
+                    ));
+        }
+        postJ06(conn, ctx, period, "ac04:break-prin:" + contractId, "AC04:BREAK_PRIN:" + quoteRef,
+                List.of(
+                        PostingLine.forGl("2030", Book.CONV, c.branchId(), Side.D, c.principalPiastres(), LineDetailRef.contract(contractId)),
+                        PostingLine.forAccount("2010", Book.CONV, c.branchId(), c.accountId(), Side.C, c.principalPiastres())
+                ));
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET state = 'BROKEN', accrued_income = 0, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setObject(1, ctx.actorId());
+            ps.setObject(2, ctx.correlationId());
+            ps.setObject(3, ctx.runId());
+            ps.setObject(4, contractId);
+            ps.executeUpdate();
+        }
+        return ProductGovernance.requireContract(conn, ctx.runId(), contractId, ctx.correlationId(), false);
+    }
+
+    public static long computeSimpleInterestActual365(long principalPiastres, BigDecimal annualRate, int days) {
+        return BigDecimal.valueOf(principalPiastres)
+                .multiply(annualRate)
+                .multiply(BigDecimal.valueOf(days))
+                .divide(DAYS_365, 0, RoundingMode.HALF_UP)
+                .longValueExact();
+    }
+
+    private PostingResult postJ06(
+            Connection conn, ProductContext ctx, PeriodRecord period, String effect, String sourceRef, List<PostingLine> lines) {
+        try {
+            return LedgerService.post(conn, new PostingRequest(
+                    ctx.runId(), effect, JournalKind.ORDINARY, "J06", period.id(), null, null,
+                    period.businessDate(), ctx.asOf(), sourceRef, "EGP", ctx.actorId(), ctx.correlationId(), lines));
+        } catch (AccountingException ex) {
+            throw ProductGovernance.mapAccounting(ex, ctx.correlationId());
+        }
+    }
+
+    private Optional<AccrualResult> findAccrualLog(
+            Connection conn, UUID runId, UUID contractId, LocalDate accrualDate, String kind) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT amount, journal FROM products.accrual_log
+                WHERE run = ? AND contract = ? AND accrual_date = ? AND kind = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, contractId);
+            ps.setDate(3, Date.valueOf(accrualDate));
+            ps.setString(4, kind);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new AccrualResult(
+                        contractId, accrualDate, kind, rs.getLong("amount"),
+                        rs.getObject("journal", UUID.class), true));
+            }
+        }
+    }
+
+    private void recordAccrualLog(
+            Connection conn, ProductContext ctx, UUID contractId, LocalDate accrualDate, String kind, long amount, UUID journalId)
+            throws SQLException {
+        UUID id = UUID.nameUUIDFromBytes(("accrual:" + ctx.runId() + ":" + contractId + ":" + accrualDate + ":" + kind)
+                .getBytes(StandardCharsets.UTF_8));
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO products.accrual_log (run, id, contract, accrual_date, kind, amount, journal, actor, correlation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, id);
+            ps.setObject(3, contractId);
+            ps.setDate(4, Date.valueOf(accrualDate));
+            ps.setString(5, kind);
+            ps.setLong(6, amount);
+            ps.setObject(7, journalId);
+            ps.setObject(8, ctx.actorId());
+            ps.setObject(9, ctx.correlationId());
+            ps.executeUpdate();
+        }
+    }
+
+    private void updateAccruedIncome(Connection conn, ProductContext ctx, UUID contractId, long newAccrued) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE products.contract
+                SET accrued_income = ?, version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, newAccrued);
+            ps.setObject(2, ctx.actorId());
+            ps.setObject(3, ctx.correlationId());
+            ps.setObject(4, ctx.runId());
+            ps.setObject(5, contractId);
+            ps.executeUpdate();
+        }
+    }
+
+    private void validateBasicArgs(ProductContext ctx, String contractRef, BigDecimal rate, LocalDate startDate) {
+        if (contractRef == null || contractRef.isBlank() || rate == null || rate.signum() < 0 || startDate == null) {
+            throw new ProductException(ProductErrorCode.INVALID_INPUT, ctx.correlationId(), "contractRef",
+                    "contractRef, nonnegative annualRate and startDate are required");
+        }
+    }
+}
