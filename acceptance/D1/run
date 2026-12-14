@@ -2,14 +2,14 @@
 set -euo pipefail
 javac -version
 source deploy/local/test-db
-echo "D1 candidate · ORG-1 · EG04 EG07 EG09 · Accounting review pending"
+echo "D1 candidate · ORG-1 · EG04 EG06 EG07 EG09 · Accounting review pending"
 sha256sum acceptance/fixtures/payroll.json db/payments/day/*.sql db/accounts/master/*.sql db/products/templates/*.sql
 export BANK_DAY_STATE="$PWD/$EVIDENCE/day.properties"
 ./gradlew test --tests 'bank.accounts.*' --tests 'bank.payments.day.*' --rerun-tasks
-python3 acceptance/junit_evidence.py before bank.payments.day.PaymentIntegrityTest bank.accounts.AccountLifecycleAndIntegrationJdbcTest bank.accounts.TemplateGovernanceJdbcTest bank.accounts.PayrollDayTest bank.payments.day.PaymentsAcceptanceTest bank.payments.day.PaymentsUnitTest
+python3 acceptance/junit_evidence.py before bank.payments.day.CashReviewRestartTest bank.payments.day.PaymentIntegrityTest bank.accounts.AccountLifecycleAndIntegrationJdbcTest bank.accounts.TemplateGovernanceJdbcTest bank.accounts.PayrollDayTest bank.payments.day.PaymentsAcceptanceTest bank.payments.day.PaymentsUnitTest
 bank_stack restart
-BANK_DAY_REPLAY=yes ./gradlew test --tests 'bank.accounts.PayrollDayTest' --rerun-tasks
-python3 acceptance/junit_evidence.py after bank.accounts.PayrollDayTest
+BANK_DAY_REPLAY=yes ./gradlew test --tests 'bank.accounts.PayrollDayTest' --tests 'bank.payments.day.CashReviewRestartTest' --rerun-tasks
+python3 acceptance/junit_evidence.py after bank.accounts.PayrollDayTest bank.payments.day.CashReviewRestartTest
 test -s "$EVIDENCE/report.json"
 find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE/build.sha256"
 echo 'Verified payroll balances, approval recovery, reversal, capture and distinct instruction'

@@ -119,3 +119,9 @@ payments.withdrawCash(
 Use a unique `captureId` for each partial capture, including the last capture of a series. Keep that ID when retrying with a new request key. A matching request returns the original result. Changed terms under the same ID return `409 INTENT_CONFLICT`. Migration 041 stores each journal link in `payments.hold_capture`. A single full capture may omit the ID and uses the hold ID for effect identity.
 
 The server supplies the simulated instant. Daily capacity resets at Cairo midnight even while the ledger period remains open. Replays still require current authority and consume no further capacity. For runs created before shared grant budgets, finish the simulated day before upgrading. Existing per-book counters cannot identify which historical charges used a shared grant. Keep the original snapshot for recovery.
+
+## Cash counts and reviews
+
+Under ORG-1, migration 043 retains the counter's actor and correlation. A single transition adds independent review evidence with a nonblank note of at most 500 Unicode code points, simulated decision time, reviewer actor and correlation. The note stays in the count record. Events and command responses omit it. An independent review releases the rollover block for that measurement. It leaves the discrepancy case and original ledger entries intact. A matching recount cannot resolve another attempt.
+
+Both events now identify the count as the aggregate. Version 1 records the measurement and version 2 records review. A till may restart attempt numbering on each business date. Older measurement events used the till and an attempt-derived version. Preserve existing event IDs on upgrade and refresh the authoritative count by cashCountId when a consumer sees a gap. Do not infer historical decisions from missing notes.

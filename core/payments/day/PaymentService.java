@@ -596,8 +596,8 @@ public final class PaymentService {
                         ev.put("discrepancyCaseId", caseId.toString());
                     }
                     String eventKind = variance == 0L ? "cash_count.recorded.v1" : "cash_count.variance.v1";
-                    repo.emitOutboxEvent(tx, ctx.runId(), unit.id(), eventKind,
-                            view.version() + (req.attempt() * 1000L), ev, ctx.asOf());
+                    repo.emitOutboxEvent(tx, ctx.runId(), countId, eventKind,
+                            view.version(), ev, ctx.asOf());
                     return new CommandStore.Result(201, toCashCountJson(view));
                 });
         return fromCashCountJson(res.body());
@@ -609,9 +609,16 @@ public final class PaymentService {
     public CashCountView reviewCashCount(PaymentContext ctx, CashCountReviewRequest req) {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(req, "req");
+        String note = req.note();
+        if (note == null || note.codePointCount(0, note.length()) > 500
+                || note.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0xfeff)
+                || note.codePoints().anyMatch(c -> c == 0 || Character.getType(c) == Character.SURROGATE)) {
+            throw new PaymentException(PaymentErrorCode.INVALID_INPUT, ctx.correlationId(),
+                    "note", "A review note of up to 500 characters is required");
+        }
         ObjectNode input = MAPPER.createObjectNode()
                 .put("cashCountId", req.cashCountId().toString())
-                .put("note", req.note() == null ? "" : req.note());
+                .put("note", note);
 
         CommandStore.Result res = executeCommand(ctx, "payments.cash_count.review", input,
                 tx -> {
@@ -648,7 +655,7 @@ public final class PaymentService {
                                 "cashCountId", "Cash count is already reviewed");
                     }
                     CashCountView updated = repo.markCashCountReviewed(tx, ctx.runId(), count.id(),
-                            reviewer.personId(), ctx.actorId(), ctx.correlationId());
+                            reviewer.personId(), ctx.actorId(), ctx.correlationId(), ctx.asOf(), note);
                     ObjectNode ev = MAPPER.createObjectNode()
                             .put("cashCountId", updated.id().toString())
                             .put("cashUnitId", updated.cashUnitId().toString())

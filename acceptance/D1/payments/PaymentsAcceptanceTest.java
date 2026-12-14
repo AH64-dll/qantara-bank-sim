@@ -283,6 +283,35 @@ final class PaymentsAcceptanceTest {
         assertEquals(PaymentErrorCode.PERIOD_CLOSED, assertThrows(PaymentException.class, () ->
                 env.payments.recordCashCount(PaymentContext.of(env.run, env.tellerB,
                         T0.plusSeconds(102), "late-count"), new CashCountRequest(tillB.id(), DAY_1, 2, 445_000L))).code());
+        // Attempt numbers restart on each business date for the same till.
+        var next = env.payments.recordCashCount(PaymentContext.of(env.run, env.tellerB,
+                T0.plusSeconds(86400), "next-count"), new CashCountRequest(tillB.id(), DAY_1.plusDays(1), 1, 445_000L));
+        assertNotEquals(shortage.id(), next.id());
+        assertTrue(env.payments.hasOpenCashVariances(env.run, DAY_1.plusDays(1)));
+        assertFalse(env.payments.hasOpenCashVariances(env.run, DAY_1));
+        try (var db = ds.getConnection(); var events = db.prepareStatement("""
+                SELECT aggregate_version,kind FROM integration.outbox
+                WHERE run=? AND aggregate=? ORDER BY aggregate_version
+                """)) {
+            events.setObject(1,env.run);
+            events.setObject(2,shortage.id());
+            try (var rows = events.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getLong(1));
+                assertEquals("cash_count.variance.v1", rows.getString(2));
+                assertTrue(rows.next());
+                assertEquals(2, rows.getLong(1));
+                assertEquals("cash_count.reviewed.v1", rows.getString(2));
+                assertFalse(rows.next());
+            }
+            events.setObject(2, next.id());
+            try (var rows = events.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getLong(1));
+                assertEquals("cash_count.variance.v1", rows.getString(2));
+                assertFalse(rows.next());
+            }
+        }
     }
 
     @Test

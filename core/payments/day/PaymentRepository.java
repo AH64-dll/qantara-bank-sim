@@ -266,12 +266,13 @@ final class PaymentRepository {
     }
 
     CashCountView markCashCountReviewed(
-            Connection conn, UUID runId, UUID cashCountId, UUID reviewerPersonId, UUID actorId, UUID correlationId)
+            Connection conn, UUID runId, UUID cashCountId, UUID reviewerPersonId, UUID actorId, UUID correlationId,
+            Instant reviewedAt, String note)
             throws SQLException {
         String sql = """
                 UPDATE payments.cash_count
                 SET reviewer = ?, status = 'REVIEWED', version = version + 1, updated_at = now(),
-                    actor = ?, correlation = ?
+                    review_actor = ?, review_correlation = ?, reviewed_at = ?, review_note = ?
                 WHERE run = ? AND id = ?
                 RETURNING id, unit, business_date, attempt, expected, counted, variance,
                           counter, reviewer, discrepancy_case, status, version
@@ -280,8 +281,10 @@ final class PaymentRepository {
             ps.setObject(1, reviewerPersonId);
             ps.setObject(2, actorId);
             ps.setObject(3, correlationId);
-            ps.setObject(4, runId);
-            ps.setObject(5, cashCountId);
+            ps.setTimestamp(4, Timestamp.from(reviewedAt));
+            ps.setString(5, note);
+            ps.setObject(6, runId);
+            ps.setObject(7, cashCountId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return mapCashCount(rs);
@@ -795,7 +798,6 @@ final class PaymentRepository {
                 INSERT INTO integration.outbox
                     (run, id, aggregate, kind, aggregate_version, payload, occurred, published)
                 VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, NULL)
-                ON CONFLICT (run, aggregate, aggregate_version, kind) DO NOTHING
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setObject(1, runId);
