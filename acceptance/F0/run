@@ -18,6 +18,7 @@ for pass in 1 2; do
     npm ci --ignore-scripts --no-audit --no-fund
     mkdir -p build
     node acceptance/F0/spec.mjs
+    node acceptance/F0/day.mjs
     contracts/worker/check
     python3 acceptance/F0/check.py prepare
     ./gradlew --no-build-cache jar contractSample

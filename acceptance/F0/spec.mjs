@@ -3,7 +3,7 @@ import protobuf from "protobufjs";
 import assert from "node:assert/strict";
 
 const spec = await SwaggerParser.validate("contracts/openapi.json", {resolve: {external: false}});
-assert.equal(spec.info.version, "1.0.0");
+assert.equal(spec.info.version, "1.1.0");
 for (const path of Object.values(spec.paths)) {
   if (path.post) assert(path.post.parameters.some(p =>
     p.in === "header" && p.name === "Idempotency-Key" && p.required));

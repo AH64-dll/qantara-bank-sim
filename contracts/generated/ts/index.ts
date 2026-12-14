@@ -106,6 +106,96 @@ export interface Statement {
   upperBound: string;
 }
 
+export interface TillRegistration {
+  branchId: string;
+  code: string;
+  book: "CONV" | "ISL";
+  custodianActorId: string;
+}
+
+export interface TillStatus {
+  cashUnitId: string;
+  branchId: string;
+  code: string;
+  book: "CONV" | "ISL";
+  state: "OPEN" | "CLOSED" | "SUSPENDED";
+  balancePiastres: string;
+}
+
+export interface TillFunding {
+  clientInstructionId: string;
+  allocationKey: string;
+  amount: Money;
+}
+
+export interface TillMovement {
+  clientInstructionId: string;
+  accountReference: string;
+  amount: Money;
+}
+
+export interface TillReceipt {
+  instructionId: string;
+  revision: number;
+  journalId: string;
+  cashUnitId: string;
+  cashUnitBalancePiastres: string;
+}
+
+export interface TillCount {
+  businessDate: string;
+  attempt: number;
+  countedPiastres: string;
+}
+
+export interface TillReview {
+  note: string;
+}
+
+export interface TillReconciliation {
+  cashCountId: string;
+  cashUnitId: string;
+  businessDate: string;
+  attempt: number;
+  expectedPiastres: string;
+  countedPiastres: string;
+  variancePiastres: string;
+  status: "MATCHED" | "VARIANCE_OPEN" | "REVIEWED";
+}
+
+export interface CloseRequest {
+  clientInstructionId: string;
+  businessDate: string;
+}
+
+export interface CloseStatus {
+  periodId: string;
+  businessDate: string;
+  state: "OPEN" | "CLOSING" | "SEALED";
+  unresolvedCounts: number;
+}
+
+export interface BookTotals {
+  book: "CONV" | "ISL";
+  currency: "EGP";
+  grossDebitsPiastres: string;
+  grossCreditsPiastres: string;
+}
+
+export interface CloseSnapshot {
+  simulationId: string;
+  periodId: string;
+  businessDate: string;
+  revision: number;
+  cutoff: string;
+  policy: string;
+  sourceDigest: string;
+  totals: Array<BookTotals>;
+  signerId: string;
+  keyId: string;
+  signature: string;
+}
+
 export const submitPayrollEndpoint = "POST /v1/payroll";
 export const approvePayrollEndpoint = "POST /v1/payroll/{id}/approvals";
 export const transferEndpoint = "POST /v1/transfers";
@@ -114,3 +204,13 @@ export const reverseEndpoint = "POST /v1/instructions/{id}/reversals";
 export const positionEndpoint = "GET /v1/accounts/{id}/position";
 export const entriesEndpoint = "GET /v1/accounts/{id}/entries";
 export const activityEndpoint = "GET /v1/activity";
+export const openTillEndpoint = "POST /v1/tills";
+export const readTillEndpoint = "GET /v1/tills/{id}";
+export const fundTillEndpoint = "POST /v1/tills/{id}/funding";
+export const depositCashEndpoint = "POST /v1/tills/{id}/deposits";
+export const withdrawCashEndpoint = "POST /v1/tills/{id}/withdrawals";
+export const countTillEndpoint = "POST /v1/tills/{id}/counts";
+export const reviewCountEndpoint = "POST /v1/cash-counts/{id}/reviews";
+export const closePeriodEndpoint = "POST /v1/periods/{id}/close";
+export const getPeriodEndpoint = "GET /v1/periods/{id}";
+export const getCloseSnapshotEndpoint = "GET /v1/periods/{id}/snapshot";

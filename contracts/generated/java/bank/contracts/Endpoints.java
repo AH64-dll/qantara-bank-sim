@@ -11,4 +11,14 @@ public final class Endpoints {
     public static final String position = "GET /v1/accounts/{id}/position";
     public static final String entries = "GET /v1/accounts/{id}/entries";
     public static final String activity = "GET /v1/activity";
+    public static final String openTill = "POST /v1/tills";
+    public static final String readTill = "GET /v1/tills/{id}";
+    public static final String fundTill = "POST /v1/tills/{id}/funding";
+    public static final String depositCash = "POST /v1/tills/{id}/deposits";
+    public static final String withdrawCash = "POST /v1/tills/{id}/withdrawals";
+    public static final String countTill = "POST /v1/tills/{id}/counts";
+    public static final String reviewCount = "POST /v1/cash-counts/{id}/reviews";
+    public static final String closePeriod = "POST /v1/periods/{id}/close";
+    public static final String getPeriod = "GET /v1/periods/{id}";
+    public static final String getCloseSnapshot = "GET /v1/periods/{id}/snapshot";
 }

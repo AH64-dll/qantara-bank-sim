@@ -107,6 +107,96 @@ type Statement struct {
 	UpperBound string  `json:"upperBound"`
 }
 
+type TillRegistration struct {
+	BranchId         string `json:"branchId"`
+	Code             string `json:"code"`
+	Book             string `json:"book"`
+	CustodianActorId string `json:"custodianActorId"`
+}
+
+type TillStatus struct {
+	CashUnitId      string `json:"cashUnitId"`
+	BranchId        string `json:"branchId"`
+	Code            string `json:"code"`
+	Book            string `json:"book"`
+	State           string `json:"state"`
+	BalancePiastres string `json:"balancePiastres"`
+}
+
+type TillFunding struct {
+	ClientInstructionId string `json:"clientInstructionId"`
+	AllocationKey       string `json:"allocationKey"`
+	Amount              Money  `json:"amount"`
+}
+
+type TillMovement struct {
+	ClientInstructionId string `json:"clientInstructionId"`
+	AccountReference    string `json:"accountReference"`
+	Amount              Money  `json:"amount"`
+}
+
+type TillReceipt struct {
+	InstructionId           string `json:"instructionId"`
+	Revision                int64  `json:"revision"`
+	JournalId               string `json:"journalId"`
+	CashUnitId              string `json:"cashUnitId"`
+	CashUnitBalancePiastres string `json:"cashUnitBalancePiastres"`
+}
+
+type TillCount struct {
+	BusinessDate    string `json:"businessDate"`
+	Attempt         int64  `json:"attempt"`
+	CountedPiastres string `json:"countedPiastres"`
+}
+
+type TillReview struct {
+	Note string `json:"note"`
+}
+
+type TillReconciliation struct {
+	CashCountId      string `json:"cashCountId"`
+	CashUnitId       string `json:"cashUnitId"`
+	BusinessDate     string `json:"businessDate"`
+	Attempt          int64  `json:"attempt"`
+	ExpectedPiastres string `json:"expectedPiastres"`
+	CountedPiastres  string `json:"countedPiastres"`
+	VariancePiastres string `json:"variancePiastres"`
+	Status           string `json:"status"`
+}
+
+type CloseRequest struct {
+	ClientInstructionId string `json:"clientInstructionId"`
+	BusinessDate        string `json:"businessDate"`
+}
+
+type CloseStatus struct {
+	PeriodId         string `json:"periodId"`
+	BusinessDate     string `json:"businessDate"`
+	State            string `json:"state"`
+	UnresolvedCounts int64  `json:"unresolvedCounts"`
+}
+
+type BookTotals struct {
+	Book                 string `json:"book"`
+	Currency             string `json:"currency"`
+	GrossDebitsPiastres  string `json:"grossDebitsPiastres"`
+	GrossCreditsPiastres string `json:"grossCreditsPiastres"`
+}
+
+type CloseSnapshot struct {
+	SimulationId string       `json:"simulationId"`
+	PeriodId     string       `json:"periodId"`
+	BusinessDate string       `json:"businessDate"`
+	Revision     int64        `json:"revision"`
+	Cutoff       string       `json:"cutoff"`
+	Policy       string       `json:"policy"`
+	SourceDigest string       `json:"sourceDigest"`
+	Totals       []BookTotals `json:"totals"`
+	SignerId     string       `json:"signerId"`
+	KeyId        string       `json:"keyId"`
+	Signature    string       `json:"signature"`
+}
+
 const SubmitPayrollEndpoint = "POST /v1/payroll"
 const ApprovePayrollEndpoint = "POST /v1/payroll/{id}/approvals"
 const TransferEndpoint = "POST /v1/transfers"
@@ -115,3 +205,13 @@ const ReverseEndpoint = "POST /v1/instructions/{id}/reversals"
 const PositionEndpoint = "GET /v1/accounts/{id}/position"
 const EntriesEndpoint = "GET /v1/accounts/{id}/entries"
 const ActivityEndpoint = "GET /v1/activity"
+const OpenTillEndpoint = "POST /v1/tills"
+const ReadTillEndpoint = "GET /v1/tills/{id}"
+const FundTillEndpoint = "POST /v1/tills/{id}/funding"
+const DepositCashEndpoint = "POST /v1/tills/{id}/deposits"
+const WithdrawCashEndpoint = "POST /v1/tills/{id}/withdrawals"
+const CountTillEndpoint = "POST /v1/tills/{id}/counts"
+const ReviewCountEndpoint = "POST /v1/cash-counts/{id}/reviews"
+const ClosePeriodEndpoint = "POST /v1/periods/{id}/close"
+const GetPeriodEndpoint = "GET /v1/periods/{id}"
+const GetCloseSnapshotEndpoint = "GET /v1/periods/{id}/snapshot"
