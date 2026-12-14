@@ -139,11 +139,23 @@ public final class ComplaintsAndRecoveryAcceptanceTest {
             assertNotNull(c1.timingNoticeSentAt());
             assertEquals(EgyptianCalendar.addWorkingDays(conn, fx.runId(), origRespDue, 15), c1.responseDueDate());
 
-            // Initial response (REJECTED) starts 15-working-day objection window
+            // Initial response (REJECTED) starts 15-working-day objection window; Arabic notice uses localized Arabic label
             c1 = complaints.recordInitialResponse(conn, opsCtx, c1.id(), ComplaintDecision.REJECTED, null);
             assertEquals("RESPONDED", c1.stage());
+            assertTrue(c1.noticeAr().contains("مرفوضة"), "Arabic notice must translate decision enum");
+            assertFalse(c1.noticeAr().contains("REJECTED"), "Arabic notice must not embed raw English enum");
             assertEquals(EgyptianCalendar.addWorkingDays(conn, fx.runId(), LocalDate.of(2026, 5, 7), 15),
                     c1.objectionDueDate());
+
+            // Adversarial EG10: late objection past objectionDueDate is rejected!
+            ComplaintView respondedRef = c1;
+            Instant lateObjInstant = c1.objectionDueDate().plusDays(1).atTime(10, 0)
+                    .atZone(java.time.ZoneId.of("Africa/Cairo")).toInstant();
+            RailsContext lateObjCtx = new RailsContext(fx.runId(), fx.opsActorId(), UUID.randomUUID(),
+                    "req-late-obj", "ORG-1", lateObjInstant);
+            RailsException lateObjEx = assertThrows(RailsException.class,
+                    () -> complaints.submitObjection(conn, lateObjCtx, respondedRef.id(), null));
+            assertEquals(RailsErrorCode.INVALID_STATE, lateObjEx.code());
 
             // Customer objection filed within window
             c1 = complaints.submitObjection(conn, opsCtx, c1.id(), null);
@@ -191,18 +203,48 @@ public final class ComplaintsAndRecoveryAcceptanceTest {
             assertNotNull(c1.refundJournalId());
             assertEquals(95_000L, PositionService.getPosition(conn, fx.runId(), fx.convAccountId()).orElseThrow().booked());
 
+            // Shared cap verification (Blocking #1): card_authorization.refunded_amount MUST now be 2,000,
+            // so CardService.refund for 5,001 (> remaining 5,000) MUST be rejected!
+            RailsException sharedCapExceeded = assertThrows(RailsException.class,
+                    () -> cards.refund(conn, opsCtx, auth.id(), "REF-AFTER-SV01", 5_001L, null));
+            assertEquals(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, sharedCapExceeded.code());
+
             // Replay refund is idempotent
             ComplaintView c1RefReplay = complaints.approveLinkedRefund(conn, resCtx, c1.id(), 2_000L, "J05", null);
             assertTrue(c1RefReplay.idempotentReplay());
             assertEquals(95_000L, PositionService.getPosition(conn, fx.runId(), fx.convAccountId()).orElseThrow().booked());
 
+            // Verify J04 peer dispute refund follows proper J04 opposite RETURN flow (CHART.md J04)!
+            PeerRailService rails = new PeerRailService(access);
+            SettlementAttemptView outPeer = rails.submitOutgoing(conn, opsCtx, fx.convAccountId(),
+                    PaymentRail.INSTANT, "SIM-IPN", "PEER-EG-01", "EXT-SV01-J04", 10_000L, null, null);
+            rails.settleOutgoing(conn, opsCtx, outPeer.id(), "PR-SV01-J04", LocalDate.of(2026, 5, 7), null);
+            ComplaintView cJ04 = complaints.submitComplaint(conn, opsCtx, "CLIENT-CMP-J04",
+                    fx.customerPersonId(), null, fx.convAccountId(), outPeer.instructionId(),
+                    10_000L, fx.opsActorId(), null);
+            P1TestSupport.issueGrant(conn, access, fx.runId(), fx.resolverPersonId(), "CUSTOMER_RIGHTS_OFFICER",
+                    ComplaintService.ACTION_APPROVE_DISPUTE_REFUND, ComplaintService.PURPOSE_CUSTOMER_DISPUTE,
+                    ScopeKind.CASE, null, null, cJ04.caseId(), 10_000L, thuMorning.minusSeconds(60),
+                    fx.issuerPersonId(), fx.reviewerPersonId(), UUID.randomUUID());
+            cJ04 = complaints.approveLinkedRefund(conn, resCtx, cJ04.id(), 10_000L, "J04", null);
+            assertEquals("CLOSED", cJ04.stage());
+            assertEquals(95_000L, PositionService.getPosition(conn, fx.runId(), fx.convAccountId()).orElseThrow().booked());
+            // Attempting an additional peer return after full J04 dispute return must be rejected!
+            RailsException dupJ04Return = assertThrows(RailsException.class,
+                    () -> rails.initiateSettledReturn(conn, opsCtx, outPeer.id(), "EXT-SV01-J04-DUP", 1_000L));
+            assertEquals(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, dupJ04Return.code());
+
             // Verify authorized owner read returns full append-only case_event timeline
             ComplaintDetail detail = complaints.readComplaintAuthorized(conn, opsCtx, c1.id(), ComplaintService.PURPOSE_CUSTOMER_DISPUTE);
             assertTrue(detail.timeline().size() >= 6);
 
-            // Second complaint: test nonresponse escalation past 15-working-day deadline
+            // Second complaint: test premature escalation rejected, then nonresponse escalation past 15-working-day deadline
             ComplaintView c2 = complaints.submitComplaint(conn, opsCtx, "CLIENT-CMP-NONRESP",
                     fx.customerPersonId(), null, fx.convAccountId(), null, null, fx.opsActorId(), null);
+            ComplaintView c2Ref = c2;
+            RailsException prematureEsc = assertThrows(RailsException.class,
+                    () -> complaints.escalate(conn, opsCtx, c2Ref.id(), "Too early"));
+            assertEquals(RailsErrorCode.INVALID_STATE, prematureEsc.code());
             Instant pastDeadline = c2.responseDueDate().plusDays(1).atTime(10, 0)
                     .atZone(java.time.ZoneId.of("Africa/Cairo")).toInstant();
             RailsContext lateOpsCtx = new RailsContext(fx.runId(), fx.opsActorId(), UUID.randomUUID(),

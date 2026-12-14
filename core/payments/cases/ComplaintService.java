@@ -3,9 +3,9 @@ package bank.payments.cases;
 import bank.access.AccessDecision;
 import bank.access.AccessDenialCode;
 import bank.access.AccessDeniedException;
-import bank.access.AccessPolicy;
 import bank.access.AccessRequest;
 import bank.access.AccessService;
+import bank.access.GrantBudget;
 import bank.access.ScopedPrincipal;
 import bank.accounting.AccountingException;
 import bank.accounting.Book;
@@ -49,7 +49,8 @@ import java.util.UUID;
 /**
  * SV01 Disputes and complaints service implementing EG10 (CBE May 2024 dispute rules reference,
  * simulated ORG-1 parameters), EG07 privacy/case scoping, EG09 restricted AML isolation,
- * and EG01 bilingual EN/AR notices with simulation banner.
+ * EG01 bilingual EN/AR notices with simulation banner, shared net-captured/settled refund caps
+ * across CD01/PY02/SV01, and F3 daily-cap reservation.
  */
 public final class ComplaintService {
 
@@ -107,9 +108,15 @@ public final class ComplaintService {
         }
 
         ScopedPrincipal opener = requireHumanActor(conn, ctx, ACTION_OPEN_COMPLAINT, PURPOSE_CUSTOMER_DISPUTE, "COMPLAINT", ctx.runId());
+        AccountRow accountScope = accountId == null ? null : requireAccount(conn, ctx.runId(), accountId, ctx.correlationId());
         accessService.requireCommandAuthority(conn, AccessRequest.of(
                 ctx.runId(), ctx.actorId(), ACTION_OPEN_COMPLAINT, PURPOSE_CUSTOMER_DISPUTE,
-                ctx.policy(), "RUN", ctx.runId(), null, null, disputedAmountPiastres,
+                ctx.policy(),
+                accountScope != null ? "ACCOUNT" : "RUN",
+                accountScope != null ? accountScope.id() : ctx.runId(),
+                accountScope != null ? accountScope.branchId() : null,
+                accountScope != null ? bank.access.Book.valueOf(accountScope.book().name()) : null,
+                disputedAmountPiastres,
                 ctx.asOf(), ctx.correlationId(), false));
 
         Optional<ComplaintView> existing = findByClientComplaintId(conn, ctx.runId(), clientComplaintId);
@@ -127,10 +134,14 @@ public final class ComplaintService {
         }
 
         if (originalInstructionId != null) {
-            long instTotal = requireInstructionTotal(conn, ctx.runId(), originalInstructionId, ctx.correlationId());
-            if (disputedAmountPiastres != null && disputedAmountPiastres > instTotal) {
+            if (accountId == null) {
+                throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "accountId",
+                        "accountId is required when disputing an original payment instruction");
+            }
+            InstructionEligibility elig = inspectOriginalInstruction(conn, ctx.runId(), originalInstructionId, accountId, ctx.correlationId());
+            if (disputedAmountPiastres != null && disputedAmountPiastres > elig.eligiblePrincipalPiastres()) {
                 throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "disputedAmount",
-                        "Disputed amount cannot exceed original instruction total " + instTotal);
+                        "Disputed amount cannot exceed settled/captured payment amount " + elig.eligiblePrincipalPiastres());
             }
         }
 
@@ -296,7 +307,7 @@ public final class ComplaintService {
         String noticeEn = "SIMULATION ONLY · ORG-1 · Written response for " + comp.caseRef()
                 + ": " + decision.name() + ". Customer may object until " + objectionDue + ".";
         String noticeAr = "محاكاة فقط · ORG-1 · الرد الكتابي للشكوى " + comp.caseRef()
-                + ": " + decision.name() + ". يحق للعميل الاعتراض حتى " + objectionDue + ".";
+                + ": " + arabicDecisionLabel(decision) + ". يحق للعميل الاعتراض حتى " + objectionDue + ".";
 
         try (PreparedStatement ps = conn.prepareStatement("""
                 UPDATE controls.complaint
@@ -362,6 +373,7 @@ public final class ComplaintService {
         try (PreparedStatement ps = conn.prepareStatement("""
                 UPDATE controls.complaint
                 SET objection_filed_at = ?,
+                    second_review_due_date = ?,
                     stage = 'OBJECTED',
                     version = version + 1,
                     updated_at = now(),
@@ -370,10 +382,11 @@ public final class ComplaintService {
                 WHERE run = ? AND id = ?
                 """)) {
             ps.setTimestamp(1, Timestamp.from(ctx.asOf()));
-            ps.setObject(2, ctx.actorId());
-            ps.setObject(3, ctx.correlationId());
-            ps.setObject(4, ctx.runId());
-            ps.setObject(5, complaintId);
+            ps.setDate(2, Date.valueOf(secondReviewDue));
+            ps.setObject(3, ctx.actorId());
+            ps.setObject(4, ctx.correlationId());
+            ps.setObject(5, ctx.runId());
+            ps.setObject(6, complaintId);
             ps.executeUpdate();
         }
         updateCaseStatusAndDue(conn, ctx.runId(), comp.caseId(), "UNDER_REVIEW", secondDueInstant);
@@ -415,11 +428,16 @@ public final class ComplaintService {
                     "Second review must be conducted by a reviewer distinct from the initial responder (EG10)");
         }
 
+        String noticeEn = "SIMULATION ONLY · ORG-1 · Second review for " + comp.caseRef() + ": " + decision.name() + ".";
+        String noticeAr = "محاكاة فقط · ORG-1 · نتيجة المراجعة الثانية للشكوى " + comp.caseRef()
+                + ": " + arabicDecisionLabel(decision) + ".";
         try (PreparedStatement ps = conn.prepareStatement("""
                 UPDATE controls.complaint
                 SET second_reviewer = ?,
                     second_reviewed_at = ?,
                     second_decision = ?,
+                    notice_en = ?,
+                    notice_ar = ?,
                     stage = 'SECOND_REVIEWED',
                     version = version + 1,
                     updated_at = now(),
@@ -430,10 +448,12 @@ public final class ComplaintService {
             ps.setObject(1, reviewer.personId());
             ps.setTimestamp(2, Timestamp.from(ctx.asOf()));
             ps.setString(3, decision.name());
-            ps.setObject(4, ctx.actorId());
-            ps.setObject(5, ctx.correlationId());
-            ps.setObject(6, ctx.runId());
-            ps.setObject(7, complaintId);
+            ps.setString(4, noticeEn);
+            ps.setString(5, noticeAr);
+            ps.setObject(6, ctx.actorId());
+            ps.setObject(7, ctx.correlationId());
+            ps.setObject(8, ctx.runId());
+            ps.setObject(9, complaintId);
             ps.executeUpdate();
         }
         String evDigest = (reviewDigest != null && reviewDigest.matches("^[a-f0-9]{64}$"))
@@ -444,9 +464,10 @@ public final class ComplaintService {
     }
 
     /**
-     * Escalates a complaint when either:
-     * (1) No initial response was issued by response_due_date (nonresponse past deadline), OR
-     * (2) The second review rejected the customer's objection (rejected second reply).
+     * Escalates a complaint when:
+     * (1) No initial response was issued by response_due_date, OR
+     * (2) No second review was issued by second_review_due_date after objection, OR
+     * (3) The second review rejected the customer's objection.
      */
     public ComplaintView escalate(
             Connection conn,
@@ -463,12 +484,15 @@ public final class ComplaintService {
             return comp;
         }
         LocalDate today = ctx.asOf().atZone(CAIRO_ZONE).toLocalDate();
-        boolean nonresponsePastDeadline = ("ACKNOWLEDGED".equals(comp.stage()) || "EXTERNAL_PENDING".equals(comp.stage()))
+        boolean nonresponseInitial = ("ACKNOWLEDGED".equals(comp.stage()) || "EXTERNAL_PENDING".equals(comp.stage()))
                 && today.isAfter(comp.responseDueDate());
+        boolean nonresponseSecond = "OBJECTED".equals(comp.stage())
+                && comp.secondReviewDueDate() != null
+                && today.isAfter(comp.secondReviewDueDate());
         boolean rejectedSecondReply = "SECOND_REVIEWED".equals(comp.stage())
                 && comp.secondDecision() == ComplaintDecision.REJECTED;
 
-        if (!nonresponsePastDeadline && !rejectedSecondReply) {
+        if (!nonresponseInitial && !nonresponseSecond && !rejectedSecondReply) {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "stage",
                     "Escalation requires nonresponse past deadline or a REJECTED second review (EG10)");
         }
@@ -493,16 +517,22 @@ public final class ComplaintService {
             ps.executeUpdate();
         }
         updateCaseStatusAndDue(conn, ctx.runId(), comp.caseId(), "ESCALATED", null);
-        appendCaseEvent(conn, ctx, comp.caseId(),
-                nonresponsePastDeadline ? "ESCALATED_NONRESPONSE" : "ESCALATED_REJECTED_SECOND_REVIEW",
+        String eventAction = rejectedSecondReply ? "ESCALATED_REJECTED_SECOND_REVIEW" : "ESCALATED_NONRESPONSE";
+        appendCaseEvent(conn, ctx, comp.caseId(), eventAction,
                 sha256Hex("escalate|" + comp.caseRef() + "|" + reason), null);
         return requireComplaint(conn, ctx.runId(), complaintId, ctx.correlationId());
     }
 
     /**
      * Approves and posts a dispute refund linked to original_instruction through LedgerService.
-     * Requires separate approver distinct from both opener and initial responder (no self-approval).
-     * Idempotent when refund_journal is already posted for the same amount.
+     * - Requires separate approver distinct from both opener and initial responder (no self-approval).
+     * - Enforces F3 daily cap via controls.limit_bucket FOR UPDATE.
+     * - Verifies original_instruction ownership against comp.accountId() and POSTED/SETTLED state.
+     * - For J05 (card): locks payments.card_authorization FOR UPDATE, enforces settled net-captured cap
+     *   shared with CardService.refund, updates card_authorization.refunded_amount and records card_operation.
+     * - For J04 (external peer transfer): locks payments.settlement_attempt FOR UPDATE, verifies SETTLED OUTGOING,
+     *   enforces cumulative RETURN cap, and executes a proper J04 opposite RETURN payment flow
+     *   (1110 -> 2130, 1100 -> 1110, 2130 -> 2010) linked via parent instruction.
      */
     public ComplaintView approveLinkedRefund(
             Connection conn,
@@ -530,6 +560,10 @@ public final class ComplaintService {
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "refundAmount",
                     "Dispute refund already posted with a different amount");
         }
+        if ("CLOSED".equals(comp.stage())) {
+            throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "stage",
+                    "Closed complaint cannot originate a new refund");
+        }
         if (approver.personId().equals(comp.openerPersonId())
                 || (comp.initialResponderPersonId() != null && approver.personId().equals(comp.initialResponderPersonId()))) {
             accessService.audit().recordDenial(conn, ctx.runId(), approver.actorId(), approver.personId(), null,
@@ -539,20 +573,18 @@ public final class ComplaintService {
             throw new RailsException(RailsErrorCode.SELF_APPROVAL, ctx.correlationId(), "approver",
                     "Dispute refund requires independent approver distinct from opener and initial responder");
         }
-
-        long origTotal = requireInstructionTotal(conn, ctx.runId(), comp.originalInstructionId(), ctx.correlationId());
-        long cap = comp.disputedAmountPiastres() != null ? Math.min(origTotal, comp.disputedAmountPiastres()) : origTotal;
-        if (refundPiastres > cap) {
+        if (comp.disputedAmountPiastres() != null && refundPiastres > comp.disputedAmountPiastres()) {
             throw new RailsException(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, ctx.correlationId(), "refundAmount",
-                    "Dispute refund " + refundPiastres + " exceeds original linked payment cap " + cap);
+                    "Dispute refund " + refundPiastres + " exceeds disputed amount " + comp.disputedAmountPiastres());
         }
 
         AccountRow acct = requireActiveAccount(conn, ctx.runId(), comp.accountId(), ctx.correlationId());
-        accessService.requireCommandAuthority(conn, AccessRequest.of(
+        AccessDecision paymentDecision = accessService.requireCommandAuthority(conn, AccessRequest.of(
                 ctx.runId(), ctx.actorId(), ACTION_APPROVE_DISPUTE_REFUND, "PAYMENT_OPERATIONS",
                 ctx.policy(), "ACCOUNT", acct.id(), acct.branchId(),
                 bank.access.Book.valueOf(acct.book().name()), refundPiastres,
                 ctx.asOf(), ctx.correlationId(), false));
+        reserveDailyCapIfPresent(conn, ctx, paymentDecision, ACTION_APPROVE_DISPUTE_REFUND, "PAYMENT_OPERATIONS", refundPiastres);
 
         PeriodRecord period = PeriodService.getOpenPeriod(conn, ctx.runId())
                 .orElseThrow(() -> new RailsException(RailsErrorCode.PERIOD_NOT_OPEN, ctx.correlationId(),
@@ -564,17 +596,94 @@ public final class ComplaintService {
         UUID evidenceId = LedgerService.createEvidence(conn, ctx.runId(), "DISPUTE_REFUND_SETTLEMENT",
                 comp.caseRef(), 1, evDigest, "SV01_DISPUTE_RESOLUTION", ctx.actorId(), ctx.correlationId());
 
+        UUID refundJournalId;
+        if ("J05".equals(postingRule)) {
+            refundJournalId = executeCardDisputeRefund(conn, ctx, comp, acct, period, refundPiastres, evidenceId, evDigest);
+        } else {
+            refundJournalId = executePeerJ04ReturnRefund(conn, ctx, comp, acct, period, refundPiastres, evidenceId, evDigest);
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE controls.complaint
+                SET refund_amount = ?,
+                    refund_approver = ?,
+                    refund_journal = ?,
+                    stage = 'CLOSED',
+                    version = version + 1,
+                    updated_at = now(),
+                    actor = ?,
+                    correlation = ?
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, refundPiastres);
+            ps.setObject(2, approver.personId());
+            ps.setObject(3, refundJournalId);
+            ps.setObject(4, ctx.actorId());
+            ps.setObject(5, ctx.correlationId());
+            ps.setObject(6, ctx.runId());
+            ps.setObject(7, complaintId);
+            ps.executeUpdate();
+        }
+        updateCaseStatusAndDue(conn, ctx.runId(), comp.caseId(), "CLOSED", null);
+        appendCaseEvent(conn, ctx, comp.caseId(), "DISPUTE_REFUND_POSTED", evDigest, null);
+        return requireComplaint(conn, ctx.runId(), complaintId, ctx.correlationId());
+    }
+
+    private UUID executeCardDisputeRefund(
+            Connection conn,
+            RailsContext ctx,
+            ComplaintView comp,
+            AccountRow acct,
+            PeriodRecord period,
+            long refundPiastres,
+            UUID evidenceId,
+            String evDigest) throws SQLException {
+        UUID authId;
+        UUID authAccountId;
+        String authCode;
+        long settledAmount;
+        long refundedAmount;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, account, auth_code, settled_amount, refunded_amount
+                FROM payments.card_authorization
+                WHERE run = ? AND instruction = ?
+                FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, comp.originalInstructionId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "originalInstructionId",
+                            "J05 dispute refund requires a linked CD01 card authorization");
+                }
+                authId = rs.getObject("id", UUID.class);
+                authAccountId = rs.getObject("account", UUID.class);
+                authCode = rs.getString("auth_code");
+                settledAmount = rs.getLong("settled_amount");
+                refundedAmount = rs.getLong("refunded_amount");
+            }
+        }
+        if (!acct.id().equals(authAccountId)) {
+            throw new RailsException(RailsErrorCode.FORBIDDEN, ctx.correlationId(), "originalInstructionId",
+                    "Card authorization does not belong to complaint account");
+        }
+        long remainingRefundable = settledAmount - refundedAmount;
+        if (refundPiastres > remainingRefundable) {
+            throw new RailsException(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, ctx.correlationId(), "refundAmount",
+                    "Dispute refund " + refundPiastres + " exceeds remaining settled card capture " + remainingRefundable);
+        }
+
         PostingRequest req = new PostingRequest(
                 ctx.runId(),
-                "sv01:refund:" + comp.caseRef(),
+                "sv01:j05-refund:" + comp.caseRef(),
                 JournalKind.ORDINARY,
-                postingRule,
+                "J05",
                 period.id(),
                 null,
                 null,
                 period.businessDate(),
                 ctx.asOf(),
-                "SV01:REFUND:" + comp.caseRef(),
+                "SV01:J05_REFUND:" + comp.caseRef(),
                 "EGP",
                 ctx.actorId(),
                 ctx.correlationId(),
@@ -593,30 +702,269 @@ public final class ComplaintService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "accounting", ex.getMessage(), ex);
         }
 
+        // Update payments.card_authorization and append payments.card_operation atomically so CD01 & SV01 share one cap.
         try (PreparedStatement ps = conn.prepareStatement("""
-                UPDATE controls.complaint
-                SET refund_amount = ?,
-                    refund_approver = ?,
-                    refund_journal = ?,
-                    stage = 'CLOSED',
-                    version = version + 1,
-                    updated_at = now(),
-                    actor = ?,
-                    correlation = ?
+                UPDATE payments.card_authorization
+                SET refunded_amount = refunded_amount + ?, version = version + 1, updated_at = now(),
+                    actor = ?, correlation = ?
                 WHERE run = ? AND id = ?
                 """)) {
             ps.setLong(1, refundPiastres);
-            ps.setObject(2, approver.personId());
-            ps.setObject(3, posted.journalId());
-            ps.setObject(4, ctx.actorId());
-            ps.setObject(5, ctx.correlationId());
-            ps.setObject(6, ctx.runId());
-            ps.setObject(7, complaintId);
+            ps.setObject(2, ctx.actorId());
+            ps.setObject(3, ctx.correlationId());
+            ps.setObject(4, ctx.runId());
+            ps.setObject(5, authId);
             ps.executeUpdate();
         }
-        updateCaseStatusAndDue(conn, ctx.runId(), comp.caseId(), "CLOSED", null);
-        appendCaseEvent(conn, ctx, comp.caseId(), "DISPUTE_REFUND_POSTED", evDigest, null);
-        return requireComplaint(conn, ctx.runId(), complaintId, ctx.correlationId());
+        String opRef = "SV01:" + comp.caseRef();
+        UUID opId = UUID.nameUUIDFromBytes(("card-op:" + ctx.runId() + ":" + authId + ":REFUND:" + opRef)
+                .getBytes(StandardCharsets.UTF_8));
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO payments.card_operation
+                    (run, id, authorization_id, kind, operation_ref, amount, journal, evidence, request_hash, actor, correlation)
+                VALUES (?, ?, ?, 'REFUND', ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, opId);
+            ps.setObject(3, authId);
+            ps.setString(4, opRef);
+            ps.setLong(5, refundPiastres);
+            ps.setObject(6, posted.journalId());
+            ps.setObject(7, evidenceId);
+            ps.setString(8, sha256Hex("sv01-card-refund|" + authCode + "|" + opRef + "|" + refundPiastres));
+            ps.setObject(9, ctx.actorId());
+            ps.setObject(10, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        return posted.journalId();
+    }
+
+    private UUID executePeerJ04ReturnRefund(
+            Connection conn,
+            RailsContext ctx,
+            ComplaintView comp,
+            AccountRow acct,
+            PeriodRecord period,
+            long refundPiastres,
+            UUID evidenceId,
+            String evDigest) throws SQLException {
+        UUID origAccountId;
+        String origDirection;
+        String origState;
+        String origRail;
+        String origAdapter;
+        String origPeerCode;
+        long origAmount;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT account, direction, state, rail, adapter, peer_code, amount
+                FROM payments.settlement_attempt
+                WHERE run = ? AND instruction = ?
+                FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, comp.originalInstructionId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "originalInstructionId",
+                            "J04 dispute refund requires a linked settled PY02 external payment");
+                }
+                origAccountId = rs.getObject("account", UUID.class);
+                origDirection = rs.getString("direction");
+                origState = rs.getString("state");
+                origRail = rs.getString("rail");
+                origAdapter = rs.getString("adapter");
+                origPeerCode = rs.getString("peer_code");
+                origAmount = rs.getLong("amount");
+            }
+        }
+        if (!acct.id().equals(origAccountId)) {
+            throw new RailsException(RailsErrorCode.FORBIDDEN, ctx.correlationId(), "originalInstructionId",
+                    "External payment does not belong to complaint account");
+        }
+        if (!"SETTLED".equals(origState) || !"OUTGOING".equals(origDirection)) {
+            throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "originalInstructionId",
+                    "J04 customer dispute refund requires a SETTLED OUTGOING external payment");
+        }
+
+        long priorReturned;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT COALESCE(SUM(r.total), 0)
+                FROM payments.instruction i
+                JOIN payments.instruction_revision r
+                  ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
+                WHERE i.run = ? AND i.parent = ? AND i.kind = 'RETURN'
+                  AND i.state NOT IN ('REJECTED', 'CANCELLED', 'FAILED')
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, comp.originalInstructionId());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                priorReturned = rs.getLong(1);
+            }
+        }
+        if (refundPiastres > origAmount - priorReturned) {
+            throw new RailsException(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, ctx.correlationId(), "refundAmount",
+                    "Cumulative J04 returns exceed original settled amount " + origAmount);
+        }
+
+        // Start a new opposite RETURN payment (CHART.md J04: 1110 -> 2130, 1100 -> 1110, 2130 -> 2010).
+        String returnExtRef = "SV01-RET-" + comp.caseRef();
+        UUID returnInstId = UUID.nameUUIDFromBytes(("sv01-ret-inst:" + ctx.runId() + ":" + comp.caseRef()).getBytes(StandardCharsets.UTF_8));
+        UUID returnRevId = UUID.nameUUIDFromBytes(("sv01-ret-rev:" + ctx.runId() + ":" + comp.caseRef()).getBytes(StandardCharsets.UTF_8));
+        String hash = sha256Hex("sv01-j04-ret|" + comp.caseRef() + "|" + comp.originalInstructionId() + "|" + refundPiastres);
+        UUID ownerId = comp.customerCompanyId() != null ? comp.customerCompanyId() : comp.customerPersonId();
+        String ownerKind = comp.customerCompanyId() != null ? "COMPANY" : "PERSON";
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO payments.instruction (
+                    run, id, kind, initiating_party, initiating_party_kind,
+                    client_instruction_id, creation_hash, maker, state,
+                    current_revision, parent, actor, correlation
+                ) VALUES (?, ?, 'RETURN', ?, ?, ?, ?, ?, 'APPROVED', 1, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, returnInstId);
+            ps.setObject(3, ownerId);
+            ps.setString(4, ownerKind);
+            ps.setString(5, returnExtRef);
+            ps.setString(6, hash);
+            ps.setObject(7, ctx.actorId());
+            ps.setObject(8, comp.originalInstructionId());
+            ps.setObject(9, ctx.actorId());
+            ps.setObject(10, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO payments.instruction_revision (
+                    run, id, instruction, revision, target, branch, total, currency,
+                    digest, policy, reason, submitted_at, actor, correlation
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, 'EGP', ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, returnRevId);
+            ps.setObject(3, returnInstId);
+            ps.setObject(4, acct.id());
+            ps.setObject(5, acct.branchId());
+            ps.setLong(6, refundPiastres);
+            ps.setString(7, hash);
+            ps.setString(8, ctx.policy());
+            ps.setString(9, "SV01 J04 dispute return " + comp.caseRef());
+            ps.setTimestamp(10, Timestamp.from(ctx.asOf()));
+            ps.setObject(11, ctx.actorId());
+            ps.setObject(12, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        insertTransition(conn, ctx, returnInstId, 1, null, "APPROVED", "SV01 return initiated");
+
+        // Leg 1: Incoming return clearing (1110 -> 2130)
+        PostingResult clearPosted = LedgerService.post(conn, new PostingRequest(
+                ctx.runId(), "sv01:j04-clear:" + comp.caseRef(), JournalKind.ORDINARY, "J04",
+                period.id(), returnRevId, null, period.businessDate(), ctx.asOf(),
+                "SV01:J04_CLEAR:" + comp.caseRef(), "EGP", ctx.actorId(), ctx.correlationId(),
+                List.of(
+                        PostingLine.forGl("1110", acct.book(), acct.branchId(), Side.D, refundPiastres,
+                                LineDetailRef.instruction(returnInstId)),
+                        PostingLine.forGl("2130", acct.book(), acct.branchId(), Side.C, refundPiastres,
+                                LineDetailRef.instruction(returnInstId))
+                )));
+        // Leg 2: Final settlement receipt (1100 -> 1110)
+        PostingResult receiptPosted = LedgerService.post(conn, new PostingRequest(
+                ctx.runId(), "sv01:j04-receipt:" + comp.caseRef(), JournalKind.ORDINARY, "J04",
+                period.id(), null, null, period.businessDate(), ctx.asOf(),
+                "SV01:J04_RECEIPT:" + comp.caseRef(), "EGP", ctx.actorId(), ctx.correlationId(),
+                List.of(
+                        PostingLine.forGl("1100", acct.book(), acct.branchId(), Side.D, refundPiastres,
+                                LineDetailRef.evidence(evidenceId), LineDetailRef.caseRef(comp.caseId())),
+                        PostingLine.forGl("1110", acct.book(), acct.branchId(), Side.C, refundPiastres,
+                                LineDetailRef.instruction(returnInstId))
+                )));
+        // Leg 3: Release to customer deposit (2130 -> 2010)
+        PostingResult releasePosted = LedgerService.post(conn, new PostingRequest(
+                ctx.runId(), "sv01:j04-release:" + comp.caseRef(), JournalKind.ORDINARY, "J04",
+                period.id(), null, null, period.businessDate(), ctx.asOf(),
+                "SV01:J04_RELEASE:" + comp.caseRef(), "EGP", ctx.actorId(), ctx.correlationId(),
+                List.of(
+                        PostingLine.forGl("2130", acct.book(), acct.branchId(), Side.D, refundPiastres,
+                                LineDetailRef.instruction(returnInstId), LineDetailRef.caseRef(comp.caseId())),
+                        PostingLine.forAccount("2010", acct.book(), acct.branchId(), acct.id(), Side.C, refundPiastres,
+                                LineDetailRef.caseRef(comp.caseId()))
+                )));
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE payments.instruction
+                SET state = 'RECONCILIATION_PENDING', posted_journal = ?, version = version + 1, updated_at = now()
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setObject(1, clearPosted.journalId());
+            ps.setObject(2, ctx.runId());
+            ps.setObject(3, returnInstId);
+            ps.executeUpdate();
+        }
+        insertTransition(conn, ctx, returnInstId, 2, "APPROVED", "RECONCILIATION_PENDING", "SV01 J04 return clearing");
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE payments.instruction
+                SET state = 'SETTLED', version = version + 1, updated_at = now()
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, returnInstId);
+            ps.executeUpdate();
+        }
+        insertTransition(conn, ctx, returnInstId, 3, "RECONCILIATION_PENDING", "SETTLED", "SV01 J04 return settled");
+
+        UUID returnAttemptId = UUID.nameUUIDFromBytes(("sv01-ret-att:" + ctx.runId() + ":" + comp.caseRef()).getBytes(StandardCharsets.UTF_8));
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO payments.settlement_attempt (
+                    run, id, instruction, rail, direction, book, branch, account, amount, currency,
+                    adapter, peer_code, external_ref, state, value_date, settlement_date, peer_ref,
+                    confirmed, clearing_journal, settlement_journal, release_journal, actor, correlation
+                ) VALUES (?, ?, ?, ?, 'INCOMING', ?, ?, ?, ?, 'EGP', ?, ?, ?, 'SETTLED', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, returnAttemptId);
+            ps.setObject(3, returnInstId);
+            ps.setString(4, origRail);
+            ps.setString(5, acct.book().name());
+            ps.setObject(6, acct.branchId());
+            ps.setObject(7, acct.id());
+            ps.setLong(8, refundPiastres);
+            ps.setString(9, origAdapter);
+            ps.setString(10, origPeerCode);
+            ps.setString(11, returnExtRef);
+            ps.setDate(12, Date.valueOf(period.businessDate()));
+            ps.setDate(13, Date.valueOf(period.businessDate()));
+            ps.setString(14, "PEER-RET-" + comp.caseRef());
+            ps.setTimestamp(15, Timestamp.from(ctx.asOf()));
+            ps.setObject(16, clearPosted.journalId());
+            ps.setObject(17, receiptPosted.journalId());
+            ps.setObject(18, releasePosted.journalId());
+            ps.setObject(19, ctx.actorId());
+            ps.setObject(20, ctx.correlationId());
+            ps.executeUpdate();
+        }
+        return releasePosted.journalId();
+    }
+
+    private void insertTransition(
+            Connection conn, RailsContext ctx, UUID instId, int seq, String prev, String next, String reason)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO payments.transition
+                    (run, id, instruction, seq, revision, previous, next, reason, at, actor, correlation)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, UUID.randomUUID());
+            ps.setObject(3, instId);
+            ps.setInt(4, seq);
+            ps.setString(5, prev);
+            ps.setString(6, next);
+            ps.setString(7, reason);
+            ps.setTimestamp(8, Timestamp.from(ctx.asOf()));
+            ps.setObject(9, ctx.actorId());
+            ps.setObject(10, ctx.correlationId());
+            ps.executeUpdate();
+        }
     }
 
     /**
@@ -638,6 +986,131 @@ public final class ComplaintService {
             Connection conn, RailsContext ctx, UUID caseId, String requestedPurpose) throws SQLException {
         requireCaseAuthorized(conn, ctx, caseId, ACTION_VIEW_CASE, requestedPurpose);
         return loadCaseEvents(conn, ctx.runId(), caseId);
+    }
+
+    private void reserveDailyCapIfPresent(
+            Connection conn, RailsContext ctx, AccessDecision decision, String action, String purpose, long amountPiastres)
+            throws SQLException {
+        if (amountPiastres <= 0 || decision == null || decision.grantId() == null || decision.personId() == null) {
+            return;
+        }
+        Instant windowStart = ctx.asOf().atZone(CAIRO_ZONE).toLocalDate().atStartOfDay(CAIRO_ZONE).toInstant();
+        String rule = "GRANT_DAILY_CAP:" + action;
+        for (var budget : GrantBudget.limits(conn, ctx.runId(), decision.grantId(), decision.personId())) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    INSERT INTO controls.limit_bucket (run, id, scope, rule, window_start, cap, consumed)
+                    VALUES (?, ?, ?, ?, ?, ?, 0)
+                    ON CONFLICT (run, scope, rule, window_start) DO NOTHING
+                    """)) {
+                ps.setObject(1, ctx.runId());
+                ps.setObject(2, UUID.randomUUID());
+                ps.setString(3, budget.scope());
+                ps.setString(4, rule);
+                ps.setTimestamp(5, Timestamp.from(windowStart));
+                ps.setLong(6, budget.cap());
+                ps.executeUpdate();
+            }
+            UUID bucketId;
+            long bucketCap;
+            long consumed;
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT id, cap, consumed FROM controls.limit_bucket
+                    WHERE run = ? AND scope = ? AND rule = ? AND window_start = ?
+                    FOR UPDATE
+                    """)) {
+                ps.setObject(1, ctx.runId());
+                ps.setString(2, budget.scope());
+                ps.setString(3, rule);
+                ps.setTimestamp(4, Timestamp.from(windowStart));
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    bucketId = rs.getObject("id", UUID.class);
+                    bucketCap = rs.getLong("cap");
+                    consumed = rs.getLong("consumed");
+                }
+            }
+            long allowedCap = Math.min(bucketCap, budget.cap());
+            if (amountPiastres > allowedCap - consumed) {
+                accessService.audit().recordDenial(conn, ctx.runId(), decision.actorId(), decision.personId(), null,
+                        action, "LIMIT_BUCKET", bucketId, purpose, ctx.policy(),
+                        AccessDenialCode.DAILY_CAP_EXCEEDED, ctx.asOf(), ctx.correlationId(),
+                        Map.of("rule", rule, "cap", allowedCap, "consumed", consumed));
+                throw new AccessDeniedException(AccessDenialCode.DAILY_CAP_EXCEEDED, ctx.correlationId(),
+                        "amount", "Daily aggregate cap exceeded for dispute refund");
+            }
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE controls.limit_bucket
+                    SET consumed = ?, cap = LEAST(cap, ?), version = version + 1, updated_at = now()
+                    WHERE run = ? AND id = ?
+                    """)) {
+                ps.setLong(1, Math.addExact(consumed, amountPiastres));
+                ps.setLong(2, budget.cap());
+                ps.setObject(3, ctx.runId());
+                ps.setObject(4, bucketId);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private record InstructionEligibility(long eligiblePrincipalPiastres) {}
+
+    private InstructionEligibility inspectOriginalInstruction(
+            Connection conn, UUID runId, UUID instructionId, UUID accountId, UUID correlationId) throws SQLException {
+        String state;
+        UUID source;
+        UUID target;
+        long total;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT i.state, r.source, r.target, r.total
+                FROM payments.instruction i
+                JOIN payments.instruction_revision r
+                  ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
+                WHERE i.run = ? AND i.id = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, instructionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new RailsException(RailsErrorCode.NOT_FOUND, correlationId, "originalInstructionId",
+                            "Original payment instruction not found");
+                }
+                state = rs.getString("state");
+                source = rs.getObject("source", UUID.class);
+                target = rs.getObject("target", UUID.class);
+                total = rs.getLong("total");
+            }
+        }
+        if (!"POSTED".equals(state) && !"SETTLED".equals(state)) {
+            throw new RailsException(RailsErrorCode.INVALID_STATE, correlationId, "originalInstructionId",
+                    "Original payment instruction must be POSTED or SETTLED (state=" + state + ")");
+        }
+        if (!accountId.equals(source) && !accountId.equals(target)) {
+            throw new RailsException(RailsErrorCode.FORBIDDEN, correlationId, "originalInstructionId",
+                    "Original payment instruction does not belong to complaint account");
+        }
+        // If linked to a card authorization, cap disputed eligibility to captured/settled net amount (not full auth hold).
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT captured_amount, reversed_amount FROM payments.card_authorization
+                WHERE run = ? AND instruction = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, instructionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long netCaptured = rs.getLong("captured_amount") - rs.getLong("reversed_amount");
+                    return new InstructionEligibility(netCaptured);
+                }
+            }
+        }
+        return new InstructionEligibility(total);
+    }
+
+    private static String arabicDecisionLabel(ComplaintDecision decision) {
+        return switch (decision) {
+            case UPHELD -> "مقبولة";
+            case REJECTED -> "مرفوضة";
+            case PARTIAL -> "مقبولة جزئياً";
+        };
     }
 
     private void requireCaseAuthorized(
@@ -745,30 +1218,9 @@ public final class ComplaintService {
         return List.copyOf(events);
     }
 
-    private long requireInstructionTotal(Connection conn, UUID runId, UUID instructionId, UUID correlationId)
-            throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT r.total
-                FROM payments.instruction i
-                JOIN payments.instruction_revision r
-                  ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
-                WHERE i.run = ? AND i.id = ?
-                """)) {
-            ps.setObject(1, runId);
-            ps.setObject(2, instructionId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new RailsException(RailsErrorCode.NOT_FOUND, correlationId, "originalInstructionId",
-                            "Original payment instruction not found");
-                }
-                return rs.getLong(1);
-            }
-        }
-    }
-
     private record AccountRow(UUID id, UUID branchId, Book book, String status, LocalDate closed) {}
 
-    private AccountRow requireActiveAccount(Connection conn, UUID runId, UUID accountId, UUID correlationId)
+    private AccountRow requireAccount(Connection conn, UUID runId, UUID accountId, UUID correlationId)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
                 SELECT id, branch, book, status, closed FROM accounts.account WHERE run = ? AND id = ?
@@ -780,18 +1232,23 @@ public final class ComplaintService {
                     throw new RailsException(RailsErrorCode.NOT_FOUND, correlationId, "accountId", "Account not found");
                 }
                 Date closed = rs.getDate("closed");
-                AccountRow row = new AccountRow(
+                return new AccountRow(
                         rs.getObject("id", UUID.class),
                         rs.getObject("branch", UUID.class),
                         Book.valueOf(rs.getString("book")),
                         rs.getString("status"),
                         closed == null ? null : closed.toLocalDate());
-                if (!"ACTIVE".equals(row.status()) || row.closed() != null) {
-                    throw new RailsException(RailsErrorCode.ACCOUNT_INACTIVE, correlationId, "accountId", "Account not active");
-                }
-                return row;
             }
         }
+    }
+
+    private AccountRow requireActiveAccount(Connection conn, UUID runId, UUID accountId, UUID correlationId)
+            throws SQLException {
+        AccountRow row = requireAccount(conn, runId, accountId, correlationId);
+        if (!"ACTIVE".equals(row.status()) || row.closed() != null) {
+            throw new RailsException(RailsErrorCode.ACCOUNT_INACTIVE, correlationId, "accountId", "Account not active");
+        }
+        return row;
     }
 
     private Optional<ComplaintView> findByClientComplaintId(Connection conn, UUID runId, String clientComplaintId)
@@ -836,7 +1293,8 @@ public final class ComplaintService {
                    customer_person, customer_company, account, original_instruction, disputed_amount,
                    received_date, ack_due_date, acknowledged_at, external_party_involved, timing_notice_sent_at,
                    response_due_date, initial_responded_at, initial_responder, initial_decision,
-                   objection_due_date, objection_filed_at, second_reviewer, second_reviewed_at, second_decision,
+                   objection_due_date, objection_filed_at, second_review_due_date,
+                   second_reviewer, second_reviewed_at, second_decision,
                    escalated_at, escalation_reason, opener_person, refund_amount, refund_approver, refund_journal,
                    notice_en, notice_ar, stage, version
             FROM controls.complaint
@@ -851,6 +1309,7 @@ public final class ComplaintService {
         Timestamp initResp = rs.getTimestamp("initial_responded_at");
         Date objDue = rs.getDate("objection_due_date");
         Timestamp objFiled = rs.getTimestamp("objection_filed_at");
+        Date secDue = rs.getDate("second_review_due_date");
         Timestamp secRev = rs.getTimestamp("second_reviewed_at");
         Timestamp escAt = rs.getTimestamp("escalated_at");
         String initDec = rs.getString("initial_decision");
@@ -877,6 +1336,7 @@ public final class ComplaintService {
                 initDec == null ? null : ComplaintDecision.valueOf(initDec),
                 objDue == null ? null : objDue.toLocalDate(),
                 objFiled == null ? null : objFiled.toInstant(),
+                secDue == null ? null : secDue.toLocalDate(),
                 rs.getObject("second_reviewer", UUID.class),
                 secRev == null ? null : secRev.toInstant(),
                 secDec == null ? null : ComplaintDecision.valueOf(secDec),
@@ -900,10 +1360,11 @@ public final class ComplaintService {
                 c.disputedAmountPiastres(), c.receivedDate(), c.ackDueDate(), c.acknowledgedAt(),
                 c.externalPartyInvolved(), c.timingNoticeSentAt(), c.responseDueDate(),
                 c.initialRespondedAt(), c.initialResponderPersonId(), c.initialDecision(),
-                c.objectionDueDate(), c.objectionFiledAt(), c.secondReviewerPersonId(),
-                c.secondReviewedAt(), c.secondDecision(), c.escalatedAt(), c.escalationReason(),
-                c.openerPersonId(), c.refundAmountPiastres(), c.refundApproverPersonId(),
-                c.refundJournalId(), c.noticeEn(), c.noticeAr(), c.stage(), c.version(), replay);
+                c.objectionDueDate(), c.objectionFiledAt(), c.secondReviewDueDate(),
+                c.secondReviewerPersonId(), c.secondReviewedAt(), c.secondDecision(),
+                c.escalatedAt(), c.escalationReason(), c.openerPersonId(), c.refundAmountPiastres(),
+                c.refundApproverPersonId(), c.refundJournalId(), c.noticeEn(), c.noticeAr(),
+                c.stage(), c.version(), replay);
     }
 
     private static String sha256Hex(String input) {

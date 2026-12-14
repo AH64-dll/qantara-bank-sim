@@ -46,6 +46,7 @@ public final class ComplaintModels {
             ComplaintDecision initialDecision,
             LocalDate objectionDueDate,
             Instant objectionFiledAt,
+            LocalDate secondReviewDueDate,
             UUID secondReviewerPersonId,
             Instant secondReviewedAt,
             ComplaintDecision secondDecision,

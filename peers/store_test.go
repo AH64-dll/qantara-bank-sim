@@ -3,6 +3,8 @@ package peerstore
 import (
 	"errors"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -108,5 +110,65 @@ func TestRecordAndExportDeterministicStatement(t *testing.T) {
 	}
 	if _, err := store.VerifyArtifact(stmtA.StatementDigest); !errors.Is(err, ErrArtifactTamper) {
 		t.Fatalf("expected ErrArtifactTamper after tamper, got %v", err)
+	}
+
+	// Path-traversal 64-char digest must be rejected by strict hex validation.
+	traversal := "../" + strings.Repeat("a", 61)
+	if _, err := store.VerifyArtifact(traversal); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for traversal digest, got %v", err)
+	}
+}
+
+func TestConcurrentRecordLineIdempotentAndConflictSafe(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	base := JournalLine{
+		RunID:          "run-conc",
+		PeerCode:       "PEER-EG-01",
+		Adapter:        "SIM-IPN",
+		SettlementRef:  "STMT-CONC",
+		LineNo:         1,
+		ExternalRef:    "EXT-CONC-1",
+		PeerRef:        "PR-CONC-1",
+		Book:           "CONV",
+		Currency:       "EGP",
+		AmountPiastres: 25000,
+		Direction:      "OUTGOING",
+		CutoffDate:     "2026-05-03",
+		SettlementDate: "2026-05-03",
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			item := base
+			if idx%2 == 1 {
+				item.AmountPiastres = 99999 // conflicting writer on same key
+			}
+			_, err := store.RecordLine(item)
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+
+	successCount := 0
+	conflictCount := 0
+	for e := range errs {
+		if e == nil {
+			successCount++
+		} else if errors.Is(e, ErrDuplicateLine) {
+			conflictCount++
+		} else {
+			t.Fatalf("unexpected error: %v", e)
+		}
+	}
+	if successCount != 8 || conflictCount != 8 {
+		t.Fatalf("expected 8 identical winners + 8 conflicts, got success=%d conflict=%d", successCount, conflictCount)
 	}
 }

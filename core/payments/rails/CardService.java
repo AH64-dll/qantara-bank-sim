@@ -173,7 +173,7 @@ public final class CardService {
 
         CardInstrument card = lockInstrument(conn, ctx.runId(), cardId, ctx.correlationId());
         AccountInfo acct = auth.requireActiveAccount(conn, ctx.runId(), card.accountId(), ctx.correlationId(), "accountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_AUTHORIZE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_AUTHORIZE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), amountPiastres);
 
         Optional<CardAuthorizationView> existing = findAuthorizationByCode(conn, ctx.runId(), authCode);
@@ -186,6 +186,8 @@ public final class CardService {
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "authCode",
                     "Card authCode already used with different economic terms");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_AUTHORIZE_CARD, RailsAuthorization.PURPOSE_CARD_OPS, amountPiastres);
 
         if (card.status() != CardStatus.ACTIVE) {
             throw new RailsException(RailsErrorCode.CARD_NOT_ACTIVE, ctx.correlationId(), "cardId",
@@ -268,7 +270,7 @@ public final class CardService {
 
         CardAuthorizationView authRow = lockAuthorization(conn, ctx.runId(), authorizationId, ctx.correlationId());
         AccountInfo acct = auth.requireActiveAccount(conn, ctx.runId(), authRow.accountId(), ctx.correlationId(), "accountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_CAPTURE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_CAPTURE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), capturePiastres);
 
         String reqHash = RailsAuthorization.sha256Hex("card-cap|" + authorizationId + "|" + captureRef + "|" + capturePiastres + "|" + releaseRemainder);
@@ -276,6 +278,8 @@ public final class CardService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_CAPTURE_CARD, RailsAuthorization.PURPOSE_CARD_OPS, capturePiastres);
 
         if (capturePiastres > authRow.remainingHoldPiastres()) {
             throw new RailsException(RailsErrorCode.HOLD_EXCEEDED, ctx.correlationId(), "amount",
@@ -489,7 +493,7 @@ public final class CardService {
         }
         CardAuthorizationView authRow = lockAuthorization(conn, ctx.runId(), authorizationId, ctx.correlationId());
         AccountInfo acct = auth.requireAccountById(conn, ctx.runId(), authRow.accountId(), ctx.correlationId(), "accountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), settlePiastres);
 
         String reqHash = RailsAuthorization.sha256Hex("card-settle|" + authorizationId + "|" + settlementRef + "|" + settlePiastres);
@@ -497,6 +501,8 @@ public final class CardService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_SETTLE_CARD, RailsAuthorization.PURPOSE_CARD_OPS, settlePiastres);
 
         long unsettled = authRow.netCapturedPiastres() - authRow.settledPiastres();
         if (settlePiastres > unsettled) {
@@ -577,7 +583,7 @@ public final class CardService {
         }
         CardAuthorizationView authRow = lockAuthorization(conn, ctx.runId(), authorizationId, ctx.correlationId());
         AccountInfo acct = auth.requireActiveAccount(conn, ctx.runId(), authRow.accountId(), ctx.correlationId(), "accountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_REVERSE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_REVERSE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), reversePiastres);
 
         String reqHash = RailsAuthorization.sha256Hex("card-rev|" + authorizationId + "|" + captureRef + "|" + reversalRef + "|" + reversePiastres);
@@ -585,6 +591,8 @@ public final class CardService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_REVERSE_CARD, RailsAuthorization.PURPOSE_CARD_OPS, reversePiastres);
 
         long reversible = authRow.netCapturedPiastres() - authRow.settledPiastres() - authRow.refundedPiastres();
         if (reversePiastres > reversible) {
@@ -662,7 +670,7 @@ public final class CardService {
         }
         CardAuthorizationView authRow = lockAuthorization(conn, ctx.runId(), authorizationId, ctx.correlationId());
         AccountInfo acct = auth.requireActiveAccount(conn, ctx.runId(), authRow.accountId(), ctx.correlationId(), "accountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_REFUND_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_REFUND_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), refundPiastres);
 
         String reqHash = RailsAuthorization.sha256Hex("card-refund|" + authorizationId + "|" + refundRef + "|" + refundPiastres);
@@ -673,8 +681,10 @@ public final class CardService {
 
         if (refundPiastres > authRow.refundablePiastres()) {
             throw new RailsException(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, ctx.correlationId(), "amount",
-                    "Refund " + refundPiastres + " exceeds remaining refundable net capture " + authRow.refundablePiastres());
+                    "Refund " + refundPiastres + " exceeds remaining settled refundable capture " + authRow.refundablePiastres());
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_REFUND_CARD, RailsAuthorization.PURPOSE_CARD_OPS, refundPiastres);
 
         PeriodRecord period = requireOpenPeriod(conn, ctx);
         String evDigest = (settlementDigest != null && settlementDigest.matches("^[a-f0-9]{64}$"))
@@ -729,9 +739,12 @@ public final class CardService {
                 posted.journalId(), evidenceId, false);
     }
 
-    public CardAuthorizationView getAuthorization(Connection conn, UUID runId, UUID authorizationId, UUID correlationId)
+    public CardAuthorizationView getAuthorization(Connection conn, RailsContext ctx, UUID authorizationId)
             throws SQLException {
-        return requireAuthorization(conn, runId, authorizationId, correlationId);
+        CardAuthorizationView row = requireAuthorization(conn, ctx.runId(), authorizationId, ctx.correlationId());
+        AccountInfo acct = auth.requireAccountById(conn, ctx.runId(), row.accountId(), ctx.correlationId(), "accountId");
+        auth.authorizeAccountRead(conn, ctx, acct);
+        return row;
     }
 
     private Optional<CardOperationResult> findCardOperationReplay(

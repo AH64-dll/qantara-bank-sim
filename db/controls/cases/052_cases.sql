@@ -87,6 +87,7 @@ CREATE TABLE controls.complaint (
     initial_decision text CHECK (initial_decision IS NULL OR initial_decision IN ('UPHELD', 'REJECTED', 'PARTIAL')),
     objection_due_date date,
     objection_filed_at timestamptz,
+    second_review_due_date date,
     second_reviewer uuid,
     second_reviewed_at timestamptz,
     second_decision text CHECK (second_decision IS NULL OR second_decision IN ('UPHELD', 'REJECTED', 'PARTIAL')),
@@ -133,8 +134,14 @@ CREATE TABLE controls.complaint (
 CREATE INDEX idx_complaint_stage_due
     ON controls.complaint (run, stage, response_due_date);
 
+CREATE INDEX idx_complaint_original_instruction
+    ON controls.complaint (run, original_instruction)
+    WHERE original_instruction IS NOT NULL;
+
 CREATE FUNCTION controls.validate_complaint_write() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    legal boolean := false;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'Complaint record cannot be deleted' USING ERRCODE = '55000';
@@ -155,6 +162,26 @@ BEGIN
         IF OLD.refund_journal IS NOT NULL AND NEW.refund_journal IS DISTINCT FROM OLD.refund_journal THEN
             RAISE EXCEPTION 'Complaint refund journal is immutable once posted'
                 USING ERRCODE = '55000';
+        END IF;
+
+        IF OLD.stage = 'CLOSED' AND NEW.stage <> 'CLOSED' THEN
+            RAISE EXCEPTION 'Closed complaint cannot reopen to %', NEW.stage USING ERRCODE = '55000';
+        END IF;
+
+        IF NEW.stage <> OLD.stage THEN
+            legal := CASE OLD.stage
+                WHEN 'ACKNOWLEDGED' THEN NEW.stage IN ('EXTERNAL_PENDING', 'RESPONDED', 'ESCALATED', 'CLOSED')
+                WHEN 'EXTERNAL_PENDING' THEN NEW.stage IN ('RESPONDED', 'ESCALATED', 'CLOSED')
+                WHEN 'RESPONDED' THEN NEW.stage IN ('OBJECTED', 'CLOSED')
+                WHEN 'OBJECTED' THEN NEW.stage IN ('SECOND_REVIEWED', 'ESCALATED', 'CLOSED')
+                WHEN 'SECOND_REVIEWED' THEN NEW.stage IN ('ESCALATED', 'CLOSED')
+                WHEN 'ESCALATED' THEN NEW.stage IN ('CLOSED')
+                ELSE false
+            END;
+            IF NOT legal THEN
+                RAISE EXCEPTION 'Illegal complaint stage transition: % -> %', OLD.stage, NEW.stage
+                    USING ERRCODE = '23514';
+            END IF;
         END IF;
     END IF;
 

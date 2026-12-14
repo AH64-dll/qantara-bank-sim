@@ -6,6 +6,7 @@ import bank.access.AccessDeniedException;
 import bank.access.AccessPolicy;
 import bank.access.AccessRequest;
 import bank.access.AccessService;
+import bank.access.GrantBudget;
 import bank.access.ScopedPrincipal;
 import bank.accounting.Book;
 import bank.payments.rails.RailsModels.RailsContext;
@@ -147,6 +148,98 @@ final class RailsAuthorization {
                 ctx.correlationId(),
                 false);
         return accessService.requireCommandAuthority(conn, req);
+    }
+
+    /**
+     * Atomically reserves any F3 daily_cap on the matched role grant (or ancestor delegation chain)
+     * in controls.limit_bucket FOR UPDATE using the Africa/Cairo business day window.
+     * Call ONLY when committing a NEW economic effect (never on idempotent replay).
+     */
+    void reserveDailyCapIfPresent(
+            Connection conn,
+            RailsContext ctx,
+            AccessDecision decision,
+            String action,
+            String purpose,
+            long amountPiastres) throws SQLException {
+        if (amountPiastres <= 0) {
+            return;
+        }
+        if (decision == null || decision.grantId() == null || decision.personId() == null) {
+            throw new RailsException(RailsErrorCode.FORBIDDEN, ctx.correlationId(), "grant",
+                    "Missing authority for daily cap reservation");
+        }
+        Instant windowStart = ctx.asOf().atZone(CAIRO_ZONE).toLocalDate().atStartOfDay(CAIRO_ZONE).toInstant();
+        for (var budget : GrantBudget.limits(conn, ctx.runId(), decision.grantId(), decision.personId())) {
+            reserveGrantBucket(conn, ctx, decision, action, purpose, amountPiastres, windowStart,
+                    budget.scope(), budget.cap());
+        }
+    }
+
+    private void reserveGrantBucket(
+            Connection conn,
+            RailsContext ctx,
+            AccessDecision decision,
+            String action,
+            String purpose,
+            long amountPiastres,
+            Instant windowStart,
+            String scope,
+            long effectiveCap) throws SQLException {
+        String rule = "GRANT_DAILY_CAP:" + action;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO controls.limit_bucket (run, id, scope, rule, window_start, cap, consumed)
+                VALUES (?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT (run, scope, rule, window_start) DO NOTHING
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setObject(2, UUID.randomUUID());
+            ps.setString(3, scope);
+            ps.setString(4, rule);
+            ps.setTimestamp(5, Timestamp.from(windowStart));
+            ps.setLong(6, effectiveCap);
+            ps.executeUpdate();
+        }
+        UUID bucketId;
+        long bucketCap;
+        long consumed;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, cap, consumed
+                FROM controls.limit_bucket
+                WHERE run = ? AND scope = ? AND rule = ? AND window_start = ?
+                FOR UPDATE
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setString(2, scope);
+            ps.setString(3, rule);
+            ps.setTimestamp(4, Timestamp.from(windowStart));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                bucketId = rs.getObject("id", UUID.class);
+                bucketCap = rs.getLong("cap");
+                consumed = rs.getLong("consumed");
+            }
+        }
+        long allowedCap = Math.min(bucketCap, effectiveCap);
+        if (amountPiastres > allowedCap - consumed) {
+            accessService.audit().recordDenial(conn, ctx.runId(), decision.actorId(), decision.personId(), null,
+                    action, "LIMIT_BUCKET", bucketId, purpose, ctx.policy(),
+                    AccessDenialCode.DAILY_CAP_EXCEEDED, ctx.asOf(), ctx.correlationId(),
+                    Map.of("rule", rule, "cap", allowedCap, "consumed", consumed));
+            throw new AccessDeniedException(AccessDenialCode.DAILY_CAP_EXCEEDED, ctx.correlationId(),
+                    "amount", "Daily aggregate cap exceeded for grant and action");
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE controls.limit_bucket
+                SET consumed = ?, cap = LEAST(cap, ?), version = version + 1, updated_at = now()
+                WHERE run = ? AND id = ?
+                """)) {
+            ps.setLong(1, Math.addExact(consumed, amountPiastres));
+            ps.setLong(2, effectiveCap);
+            ps.setObject(3, ctx.runId());
+            ps.setObject(4, bucketId);
+            ps.executeUpdate();
+        }
     }
 
     AccessDecision authorizeAccountRead(Connection conn, RailsContext ctx, AccountInfo account) throws SQLException {

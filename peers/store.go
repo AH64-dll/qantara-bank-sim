@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 var (
@@ -25,6 +26,7 @@ var (
 	ErrUnsafeAdapter  = errors.New("only simulated SIM-* adapters are permitted (EG01)")
 	adapterPattern    = regexp.MustCompile(`^SIM-[A-Z0-9_-]{2,40}$`)
 	datePattern       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	sha256HexPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
 // JournalLine is a single immutable peer-side ledger record keyed by
@@ -78,6 +80,7 @@ type Statement struct {
 // Store persists independent peer journal lines and content-addressed artifacts under RootDir.
 type Store struct {
 	RootDir string
+	mu      sync.Mutex
 }
 
 // Open initializes an isolated peer ledger directory (separate from bank PostgreSQL).
@@ -95,13 +98,20 @@ func Open(rootDir string) (*Store, error) {
 
 // WriteArtifact stores canonical JSON bytes at artifacts/<sha256>.json immutably.
 func (s *Store) WriteArtifact(payload any) (string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeArtifactLocked(payload)
+}
+
+func (s *Store) writeArtifactLocked(payload any) (string, string, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", fmt.Errorf("marshal artifact: %w", err)
 	}
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-	artifactPath := filepath.Join(s.RootDir, "artifacts", digest+".json")
+	artifactsDir := filepath.Join(s.RootDir, "artifacts")
+	artifactPath := filepath.Join(artifactsDir, digest+".json")
 	if existing, err := os.ReadFile(artifactPath); err == nil {
 		exSum := sha256.Sum256(existing)
 		if hex.EncodeToString(exSum[:]) != digest {
@@ -109,9 +119,28 @@ func (s *Store) WriteArtifact(payload any) (string, string, error) {
 		}
 		return digest, artifactPath, nil
 	}
-	tmpPath := artifactPath + ".tmp"
-	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(artifactsDir, digest+".*.tmp")
+	if err != nil {
+		return "", "", fmt.Errorf("create temp artifact: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
 		return "", "", fmt.Errorf("write temp artifact: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("sync temp artifact: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("close temp artifact: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("chmod temp artifact: %w", err)
 	}
 	if err := os.Rename(tmpPath, artifactPath); err != nil {
 		_ = os.Remove(tmpPath)
@@ -122,8 +151,8 @@ func (s *Store) WriteArtifact(payload any) (string, string, error) {
 
 // VerifyArtifact reads and verifies the SHA-256 digest of a stored artifact.
 func (s *Store) VerifyArtifact(digest string) ([]byte, error) {
-	if len(digest) != 64 {
-		return nil, fmt.Errorf("%w: invalid sha256 digest", ErrInvalidInput)
+	if !sha256HexPattern.MatchString(digest) {
+		return nil, fmt.Errorf("%w: invalid sha256 hex digest", ErrInvalidInput)
 	}
 	artifactPath := filepath.Join(s.RootDir, "artifacts", digest+".json")
 	raw, err := os.ReadFile(artifactPath)
@@ -143,9 +172,12 @@ func (s *Store) RecordLine(line JournalLine) (JournalLine, error) {
 	if err := validateLine(line); err != nil {
 		return JournalLine{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	payloadForHash := line
 	payloadForHash.PayloadDigest = ""
-	digest, _, err := s.WriteArtifact(payloadForHash)
+	digest, _, err := s.writeArtifactLocked(payloadForHash)
 	if err != nil {
 		return JournalLine{}, err
 	}
@@ -200,6 +232,9 @@ func (s *Store) ExportStatement(runID, adapter, peerCode, statementRef, book, cu
 		return Statement{}, "", fmt.Errorf("%w: invalid cutoffDate %s", ErrInvalidInput, cutoffDate)
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	all, err := s.loadRunPeerLines(runID, peerCode)
 	if err != nil {
 		return Statement{}, "", err
@@ -247,7 +282,7 @@ func (s *Store) ExportStatement(runID, adapter, peerCode, statementRef, book, cu
 	}
 	stmt.NetSettlementDelta = stmt.IncomingTotal - stmt.OutgoingTotal
 
-	digest, path, err := s.WriteArtifact(stmt)
+	digest, path, err := s.writeArtifactLocked(stmt)
 	if err != nil {
 		return Statement{}, "", err
 	}

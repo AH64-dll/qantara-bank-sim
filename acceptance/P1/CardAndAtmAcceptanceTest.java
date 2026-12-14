@@ -2,7 +2,13 @@ package bank.payments.rails;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import bank.access.AccessDenialCode;
+import bank.access.AccessDeniedException;
+import bank.access.AccessPolicy;
 import bank.access.AccessService;
+import bank.access.ActorKind;
+import bank.access.GrantEffect;
+import bank.access.RoleGrantSpec;
 import bank.access.ScopeKind;
 import bank.accounting.AccountPosition;
 import bank.accounting.Book;
@@ -229,6 +235,110 @@ public final class CardAndAtmAcceptanceTest {
             assertEquals(75_000L, PeerRailService.glBalance(conn, fx.runId(), Book.CONV, "1030", Side.D, null));
 
             assertTrue(PositionService.verifyPositions(conn, fx.runId()).isClean());
+            conn.commit();
+        }
+    }
+
+    @Test
+    void adversarialDailyCapCrossBranchVaultClosedAccountSecrecyAndPrivilegedRoleDenial() throws Exception {
+        AccessService access = P1TestSupport.newAccessService();
+        CardService cards = new CardService(access);
+        AtmService atm = new AtmService(access);
+
+        try (Connection conn = P1TestSupport.openConnection()) {
+            P1Fixture fx = P1TestSupport.seedBaseRun(conn, access);
+            Instant eff = P1TestSupport.DAY_1_MORNING.minusSeconds(3600);
+            UUID corr = UUID.randomUUID();
+
+            // 1. Daily cap exhaustion test (cap = 15,000 piastres on AUTHORIZE_CARD_HOLD)
+            UUID cappedPerson = UUID.randomUUID();
+            UUID cappedActor = UUID.randomUUID();
+            access.organization().createPerson(conn, fx.runId(), cappedPerson, "Capped Op", "ACTIVE", "SYN-CAP-" + fx.runId());
+            access.organization().createActor(conn, fx.runId(), cappedActor, "oidc:cap:" + fx.runId(), cappedPerson, ActorKind.HUMAN, "ACTIVE");
+            access.issueRoleGrant(conn, new RoleGrantSpec(
+                    fx.runId(), UUID.randomUUID(), cappedPerson, "CARD_OFFICER",
+                    RailsAuthorization.ACTION_AUTHORIZE_CARD, RailsAuthorization.PURPOSE_CARD_OPS,
+                    AccessPolicy.POLICY_ORG_1, GrantEffect.ALLOW, ScopeKind.INSTITUTION,
+                    null, null, null, 20_000L, 15_000L, false, null, eff, null,
+                    fx.issuerPersonId(), fx.reviewerPersonId(), corr, null));
+            conn.commit();
+
+            RailsContext opsCtx = new RailsContext(fx.runId(), fx.opsActorId(), UUID.randomUUID(),
+                    "req-cap-setup", "ORG-1", P1TestSupport.DAY_1_MORNING.plusSeconds(60));
+            CardInstrument card = cards.issueCard(conn, opsCtx, fx.convAccountId(), CardKind.VIRTUAL_DEBIT,
+                    "SIM-CARD-CAP-0001", LocalDate.of(2028, 12, 31), 50_000L);
+            cards.activateCard(conn, opsCtx, card.id());
+
+            RailsContext capCtx = new RailsContext(fx.runId(), cappedActor, UUID.randomUUID(),
+                    "req-cap-1", "ORG-1", P1TestSupport.DAY_1_MORNING.plusSeconds(120));
+            cards.authorize(conn, capCtx, card.id(), "AUTH-CAP-1", "SIM-M", 10_000L,
+                    P1TestSupport.DAY_1_MORNING.plusSeconds(3600));
+            // Idempotent replay does NOT double-consume daily cap
+            cards.authorize(conn, capCtx, card.id(), "AUTH-CAP-1", "SIM-M", 10_000L,
+                    P1TestSupport.DAY_1_MORNING.plusSeconds(3600));
+            // Second distinct auth of 6,000 exceeds remaining 5,000 daily cap -> DAILY_CAP_EXCEEDED!
+            AccessDeniedException capDenied = assertThrows(AccessDeniedException.class,
+                    () -> cards.authorize(conn, capCtx, card.id(), "AUTH-CAP-2", "SIM-M", 6_000L,
+                            P1TestSupport.DAY_1_MORNING.plusSeconds(3600)));
+            assertEquals(AccessDenialCode.DAILY_CAP_EXCEEDED, capDenied.code());
+
+            // 2. Cross-branch vault authorization check: Branch B operator CANNOT draw from Branch A vault!
+            UUID branchB = UUID.randomUUID();
+            access.organization().createBranch(conn, fx.runId(), branchB, "BR-P1-B", "ALEX", null, "ACTIVE");
+            UUID atmB = UUID.randomUUID();
+            try (var ps = conn.prepareStatement("""
+                    INSERT INTO payments.cash_unit (run, id, branch, kind, code, book, state, balance, actor, correlation)
+                    VALUES (?, ?, ?, 'ATM', 'ATM-B1', 'CONV', 'OPEN', 0, ?, ?)
+                    """)) {
+                ps.setObject(1, fx.runId());
+                ps.setObject(2, atmB);
+                ps.setObject(3, branchB);
+                ps.setObject(4, fx.systemActorId());
+                ps.setObject(5, corr);
+                ps.executeUpdate();
+            }
+            UUID branchBOpPerson = UUID.randomUUID();
+            UUID branchBOpActor = UUID.randomUUID();
+            access.organization().createPerson(conn, fx.runId(), branchBOpPerson, "BranchB Op", "ACTIVE", "SYN-BRB-" + fx.runId());
+            access.organization().createActor(conn, fx.runId(), branchBOpActor, "oidc:brb:" + fx.runId(), branchBOpPerson, ActorKind.HUMAN, "ACTIVE");
+            P1TestSupport.issueGrant(conn, access, fx.runId(), branchBOpPerson, "VAULT_CUSTODIAN",
+                    RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+                    ScopeKind.BRANCH, branchB, null, null, 200_000L, eff, fx.issuerPersonId(), fx.reviewerPersonId(), corr);
+            conn.commit();
+
+            RailsContext brBCtx = new RailsContext(fx.runId(), branchBOpActor, UUID.randomUUID(),
+                    "req-xbr", "ORG-1", P1TestSupport.DAY_1_MORNING.plusSeconds(180));
+            assertThrows(AccessDeniedException.class,
+                    () -> atm.loadAtmFromVault(conn, brBCtx, fx.vaultConvId(), atmB, "SHIP-XBR-1", 10_000L));
+
+            // 3. EG07 Closed-account secrecy: ordinary staff denied checkBalance on closed account
+            try (var ps = conn.prepareStatement("""
+                    UPDATE accounts.account SET status = 'CLOSED', closed = ?, version = version + 1
+                    WHERE run = ? AND id = ?
+                    """)) {
+                ps.setDate(1, java.sql.Date.valueOf(P1TestSupport.DAY_1));
+                ps.setObject(2, fx.runId());
+                ps.setObject(3, fx.targetConvAccountId());
+                ps.executeUpdate();
+            }
+            assertThrows(AccessDeniedException.class,
+                    () -> atm.checkBalance(conn, opsCtx, fx.targetConvAccountId()));
+
+            // 4. Privileged non-payment role (SIMULATION_CONTROLLER) denied card authorization
+            UUID simCtrlPerson = UUID.randomUUID();
+            UUID simCtrlActor = UUID.randomUUID();
+            access.organization().createPerson(conn, fx.runId(), simCtrlPerson, "SimCtrl", "ACTIVE", "SYN-SIMC-" + fx.runId());
+            access.organization().createActor(conn, fx.runId(), simCtrlActor, "oidc:simc:" + fx.runId(), simCtrlPerson, ActorKind.HUMAN, "ACTIVE");
+            P1TestSupport.issueGrant(conn, access, fx.runId(), simCtrlPerson, "SIMULATION_CONTROLLER",
+                    "SIM_CONTROL", "SIMULATION", ScopeKind.INSTITUTION, null, null, null, null,
+                    eff, fx.issuerPersonId(), fx.reviewerPersonId(), corr);
+            conn.commit();
+            RailsContext simCtx = new RailsContext(fx.runId(), simCtrlActor, UUID.randomUUID(),
+                    "req-sim-deny", "ORG-1", P1TestSupport.DAY_1_MORNING.plusSeconds(240));
+            assertThrows(AccessDeniedException.class,
+                    () -> cards.authorize(conn, simCtx, card.id(), "AUTH-SIM-DENY", "SIM-M", 1_000L,
+                            P1TestSupport.DAY_1_MORNING.plusSeconds(3600)));
+
             conn.commit();
         }
     }

@@ -63,7 +63,9 @@ public final class PeerRailService {
                 INSERT INTO payments.rail_cutoff (run, id, rail, cutoff_time, active, actor, correlation)
                 VALUES (?, ?, ?, ?, true, ?, ?)
                 ON CONFLICT (run, rail) DO UPDATE
-                SET cutoff_time = EXCLUDED.cutoff_time, active = true, actor = EXCLUDED.actor, correlation = EXCLUDED.correlation
+                SET cutoff_time = EXCLUDED.cutoff_time, active = true,
+                    version = payments.rail_cutoff.version + 1, updated_at = now(),
+                    actor = EXCLUDED.actor, correlation = EXCLUDED.correlation
                 """)) {
             ps.setObject(1, ctx.runId());
             ps.setObject(2, id);
@@ -113,7 +115,7 @@ public final class PeerRailService {
         String action = "RETURN".equals(instructionKindOverride)
                 ? RailsAuthorization.ACTION_SUBMIT_RETURN
                 : RailsAuthorization.ACTION_SUBMIT_EXTERNAL;
-        auth.requireGrant(conn, ctx, action, RailsAuthorization.PURPOSE_PAYMENT_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, action, RailsAuthorization.PURPOSE_PAYMENT_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), amountPiastres);
 
         Optional<SettlementAttemptView> existing = findByExternalRef(conn, ctx.runId(), adapter, externalRef);
@@ -127,6 +129,7 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "externalRef",
                     "External reference already exists with different economic terms");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision, action, RailsAuthorization.PURPOSE_PAYMENT_OPS, amountPiastres);
 
         PeriodRecord period = requireOpenPeriod(conn, ctx);
         LocalTime cairoTime = ctx.asOf().atZone(RailsAuthorization.CAIRO_ZONE).toLocalTime();
@@ -222,7 +225,7 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "attemptId",
                     "Attempt is not OUTGOING");
         }
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS,
                 "ACCOUNT", att.accountId(), att.branchId(), att.book(), att.amountPiastres());
 
         if ("SETTLED".equals(att.state())) {
@@ -236,6 +239,8 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "attemptId",
                     "Rejected attempt cannot be settled");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS, att.amountPiastres());
 
         PeriodRecord period = requireOpenPeriod(conn, ctx);
         String evDigest = (statementDigest != null && statementDigest.matches("^[a-f0-9]{64}$"))
@@ -321,7 +326,7 @@ public final class PeerRailService {
         }
 
         AccountInfo acct = auth.requireActiveAccount(conn, ctx.runId(), beneficiaryAccountId, ctx.correlationId(), "beneficiaryAccountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_ACCEPT_INCOMING, RailsAuthorization.PURPOSE_PAYMENT_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_ACCEPT_INCOMING, RailsAuthorization.PURPOSE_PAYMENT_OPS,
                 "ACCOUNT", acct.id(), acct.branchId(), acct.book(), amountPiastres);
 
         Optional<SettlementAttemptView> existing = findByExternalRef(conn, ctx.runId(), adapter, externalRef);
@@ -335,6 +340,8 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "externalRef",
                     "External reference already exists with different economic terms");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_ACCEPT_INCOMING, RailsAuthorization.PURPOSE_PAYMENT_OPS, amountPiastres);
 
         PeriodRecord period = requireOpenPeriod(conn, ctx);
         LocalDate valueDate = valueDateOverride != null ? valueDateOverride : period.businessDate();
@@ -433,7 +440,7 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "attemptId",
                     "Attempt is not INCOMING");
         }
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS,
                 "ACCOUNT", att.accountId(), att.branchId(), att.book(), att.amountPiastres());
 
         if ("SETTLED".equals(att.state())) {
@@ -447,6 +454,8 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "attemptId",
                     "Rejected incoming attempt cannot be confirmed");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_SETTLE_PEER, RailsAuthorization.PURPOSE_PAYMENT_OPS, att.amountPiastres());
 
         // Verify beneficiary account is still active and matches book before releasing 2130 -> 2010.
         AccountInfo beneficiary = auth.requireActiveAccount(conn, ctx.runId(), att.accountId(), ctx.correlationId(), "accountId");
@@ -639,14 +648,25 @@ public final class PeerRailService {
             throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "returnExternalRef",
                     "returnExternalRef and positive returnPiastres are required");
         }
-        SettlementAttemptView orig = requireAttempt(conn, ctx.runId(), originalAttemptId, ctx.correlationId());
+        SettlementAttemptView orig = lockAttempt(conn, ctx.runId(), originalAttemptId, ctx.correlationId());
         if (!"SETTLED".equals(orig.state())) {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "originalAttemptId",
                     "Only SETTLED external payments can originate a RETURN payment");
         }
-        if (returnPiastres > orig.amountPiastres()) {
-            throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "amount",
-                    "Return amount cannot exceed original settled amount");
+        // Check idempotent replay before checking remaining cumulative return headroom.
+        Optional<SettlementAttemptView> existingReturn = findByExternalRef(conn, ctx.runId(), orig.adapter(), returnExternalRef);
+        if (existingReturn.isPresent()) {
+            SettlementAttemptView er = existingReturn.get();
+            if (er.amountPiastres() == returnPiastres && er.peerCode().equals(orig.peerCode())) {
+                return er;
+            }
+            throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "returnExternalRef",
+                    "Return external reference already exists with different terms");
+        }
+        long priorReturned = sumActiveReturnsForParent(conn, ctx.runId(), orig.instructionId());
+        if (returnPiastres > orig.amountPiastres() - priorReturned) {
+            throw new RailsException(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, ctx.correlationId(), "amount",
+                    "Cumulative returns (" + (priorReturned + returnPiastres) + ") exceed original settled amount " + orig.amountPiastres());
         }
 
         PaymentRail rail = PaymentRail.valueOf(orig.rail());
@@ -661,10 +681,29 @@ public final class PeerRailService {
         }
     }
 
+    private long sumActiveReturnsForParent(Connection conn, UUID runId, UUID parentInstructionId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT COALESCE(SUM(r.total), 0)
+                FROM payments.instruction i
+                JOIN payments.instruction_revision r
+                  ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
+                WHERE i.run = ? AND i.parent = ? AND i.kind = 'RETURN'
+                  AND i.state NOT IN ('REJECTED', 'CANCELLED', 'FAILED')
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, parentInstructionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
     /**
-     * Ingests an external synthetic peer statement into payments.peer_item, matches items against
-     * payments.settlement_attempt, preserves unmatched lines, and compares GL clearing balances
-     * by peer, book, currency and cutoff date.
+     * Ingests an external synthetic peer statement into payments.peer_item, strictly matches against
+     * SETTLED payments.settlement_attempt (verifying peer_ref, cutoff_date, and 1-to-1 matching),
+     * rejects tampered re-ingestion (KEY_REUSED), preserves unmatched peer lines, flags bank-side
+     * settled items missing from the peer statement, and reconciles per-peer clearing balances.
      */
     public PeerReconciliationReport ingestPeerStatementAndReconcile(
             Connection conn,
@@ -689,7 +728,10 @@ public final class PeerRailService {
                 "RUN", ctx.runId(), null, book, null);
 
         int matched = 0;
+        long peerOutTotal = 0L;
+        long peerInTotal = 0L;
         List<String> unmatchedRefs = new ArrayList<>();
+        java.util.Set<UUID> matchedInThisRun = new java.util.HashSet<>();
 
         for (PeerStatementLineInput line : lines) {
             if (!"EGP".equals(line.currency())) {
@@ -700,32 +742,65 @@ public final class PeerRailService {
                 throw new RailsException(RailsErrorCode.BOOK_MISMATCH, ctx.correlationId(), "book",
                         "Peer statement line book must match reconciliation book");
             }
-
-            UUID itemId = UUID.nameUUIDFromBytes(("peer-item:" + ctx.runId() + ":" + adapter + ":" + statementRef + ":" + line.seq())
-                    .getBytes(StandardCharsets.UTF_8));
-            Optional<SettlementAttemptView> candidate = findByExternalRef(conn, ctx.runId(), adapter, line.externalRef());
-            UUID matchedAttemptId = null;
-            if (candidate.isPresent()) {
-                SettlementAttemptView c = candidate.get();
-                if (c.peerCode().equals(peerCode)
-                        && c.book() == line.book()
-                        && c.currency().equals(line.currency())
-                        && c.amountPiastres() == line.amountPiastres()
-                        && c.direction() == line.direction()
-                        && "SETTLED".equals(c.state())) {
-                    matchedAttemptId = c.id();
-                }
+            if (line.direction() == RailDirection.OUTGOING) {
+                peerOutTotal += line.amountPiastres();
+            } else {
+                peerInTotal += line.amountPiastres();
             }
 
+            // Check if (run, adapter, statementRef, seq) was already ingested; reject tampered re-ingestion!
+            Optional<ExistingPeerItem> existingItem = findPeerItem(conn, ctx.runId(), adapter, statementRef, line.seq());
+            if (existingItem.isPresent()) {
+                ExistingPeerItem ex = existingItem.get();
+                if (!ex.peerCode().equals(peerCode)
+                        || !ex.cutoffDate().equals(cutoffDate)
+                        || !ex.externalRef().equals(line.externalRef())
+                        || !ex.peerRef().equals(line.peerRef())
+                        || ex.book() != line.book()
+                        || !ex.currency().equals(line.currency())
+                        || ex.amountPiastres() != line.amountPiastres()
+                        || ex.direction() != line.direction()
+                        || !ex.statementDigest().equals(statementDigest)) {
+                    throw new RailsException(RailsErrorCode.KEY_REUSED, ctx.correlationId(), "statementRef",
+                            "Peer statement line (" + statementRef + ", seq=" + line.seq()
+                                    + ") already ingested with different immutable fields");
+                }
+                UUID matchedId = ex.matchedAttemptId();
+                if (matchedId == null) {
+                    matchedId = findMatchableAttemptId(conn, ctx.runId(), adapter, peerCode, cutoffDate, line, matchedInThisRun);
+                    if (matchedId != null) {
+                        try (PreparedStatement ps = conn.prepareStatement("""
+                                UPDATE payments.peer_item
+                                SET matched = ?, version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                                WHERE run = ? AND id = ?
+                                """)) {
+                            ps.setObject(1, matchedId);
+                            ps.setObject(2, ctx.actorId());
+                            ps.setObject(3, ctx.correlationId());
+                            ps.setObject(4, ctx.runId());
+                            ps.setObject(5, ex.id());
+                            ps.executeUpdate();
+                        }
+                    }
+                }
+                if (matchedId != null) {
+                    matched++;
+                    matchedInThisRun.add(matchedId);
+                } else {
+                    unmatchedRefs.add(line.externalRef());
+                }
+                continue;
+            }
+
+            UUID matchedAttemptId = findMatchableAttemptId(conn, ctx.runId(), adapter, peerCode, cutoffDate, line, matchedInThisRun);
+            UUID itemId = UUID.nameUUIDFromBytes(("peer-item:" + ctx.runId() + ":" + adapter + ":" + statementRef + ":" + line.seq())
+                    .getBytes(StandardCharsets.UTF_8));
             try (PreparedStatement ps = conn.prepareStatement("""
                     INSERT INTO payments.peer_item (
                         run, id, adapter, peer_code, statement_ref, cutoff_date, seq,
                         external_ref, peer_ref, book, currency, amount, direction,
                         matched, statement_digest, actor, correlation
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (run, adapter, statement_ref, seq) DO UPDATE
-                    SET matched = COALESCE(payments.peer_item.matched, EXCLUDED.matched),
-                        updated_at = now()
                     """)) {
                 ps.setObject(1, ctx.runId());
                 ps.setObject(2, itemId);
@@ -749,21 +824,168 @@ public final class PeerRailService {
 
             if (matchedAttemptId != null) {
                 matched++;
+                matchedInThisRun.add(matchedAttemptId);
             } else {
                 unmatchedRefs.add(line.externalRef());
             }
         }
 
-        long gl1100 = glBalance(conn, ctx.runId(), book, "1100", Side.D, cutoffDate);
-        long gl1110 = glBalance(conn, ctx.runId(), book, "1110", Side.D, cutoffDate);
-        long gl2100 = glBalance(conn, ctx.runId(), book, "2100", Side.C, cutoffDate);
-        long gl2110 = glBalance(conn, ctx.runId(), book, "2110", Side.C, cutoffDate);
-        long gl2130 = glBalance(conn, ctx.runId(), book, "2130", Side.C, cutoffDate);
+        // Compute true per-peer settled totals & bank-side settled items missing from the peer statement up to cutoffDate.
+        long bankSettledOut = 0L;
+        long bankSettledIn = 0L;
+        List<String> missingFromPeerRefs = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT sa.id, sa.external_ref, sa.direction, sa.amount,
+                       EXISTS (
+                           SELECT 1 FROM payments.peer_item pi
+                           WHERE pi.run = sa.run AND pi.matched = sa.id
+                       ) AS has_peer_match
+                FROM payments.settlement_attempt sa
+                WHERE sa.run = ? AND sa.adapter = ? AND sa.peer_code = ? AND sa.book = ?
+                  AND sa.currency = 'EGP' AND sa.state = 'SETTLED' AND sa.settlement_date <= ?
+                ORDER BY sa.external_ref ASC
+                """)) {
+            ps.setObject(1, ctx.runId());
+            ps.setString(2, adapter);
+            ps.setString(3, peerCode);
+            ps.setString(4, book.name());
+            ps.setDate(5, Date.valueOf(cutoffDate));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long amt = rs.getLong("amount");
+                    if ("OUTGOING".equals(rs.getString("direction"))) {
+                        bankSettledOut += amt;
+                    } else {
+                        bankSettledIn += amt;
+                    }
+                    if (!rs.getBoolean("has_peer_match")) {
+                        missingFromPeerRefs.add(rs.getString("external_ref"));
+                    }
+                }
+            }
+        }
+
+        // Compute per-peer open clearing balances strictly scoped to this peer's settlement_attempt instructions.
+        long peerGl1110 = peerScopedGlBalance(conn, ctx.runId(), adapter, peerCode, book, "1110", Side.D, cutoffDate);
+        long peerGl2100 = peerScopedGlBalance(conn, ctx.runId(), adapter, peerCode, book, "2100", Side.C, cutoffDate);
+        long peerGl2130 = peerScopedGlBalance(conn, ctx.runId(), adapter, peerCode, book, "2130", Side.C, cutoffDate);
+        long bookGl1100 = glBalance(conn, ctx.runId(), book, "1100", Side.D, cutoffDate);
+        long bookGl2110 = glBalance(conn, ctx.runId(), book, "2110", Side.C, cutoffDate);
 
         return new PeerReconciliationReport(
                 adapter, peerCode, statementRef, cutoffDate, statementDigest,
-                lines.size(), matched, unmatchedRefs.size(), List.copyOf(unmatchedRefs),
-                gl1100, gl1110, gl2100, gl2110, gl2130);
+                lines.size(), matched, unmatchedRefs.size(),
+                List.copyOf(unmatchedRefs), List.copyOf(missingFromPeerRefs),
+                bankSettledOut, bankSettledIn, peerOutTotal, peerInTotal,
+                peerGl1110, peerGl2100, peerGl2130, bookGl1100, bookGl2110);
+    }
+
+    private UUID findMatchableAttemptId(
+            Connection conn, UUID runId, String adapter, String peerCode, LocalDate cutoffDate,
+            PeerStatementLineInput line, java.util.Set<UUID> alreadyMatchedInCall) throws SQLException {
+        Optional<SettlementAttemptView> candidate = findByExternalRef(conn, runId, adapter, line.externalRef());
+        if (candidate.isEmpty()) {
+            return null;
+        }
+        SettlementAttemptView c = candidate.get();
+        if (!"SETTLED".equals(c.state())
+                || !c.peerCode().equals(peerCode)
+                || c.peerRef() == null || !c.peerRef().equals(line.peerRef())
+                || c.settlementDate() == null || c.settlementDate().isAfter(cutoffDate)
+                || c.book() != line.book()
+                || !c.currency().equals(line.currency())
+                || c.amountPiastres() != line.amountPiastres()
+                || c.direction() != line.direction()
+                || alreadyMatchedInCall.contains(c.id())) {
+            return null;
+        }
+        // Ensure 1-to-1 matching: reject if already matched by another peer_item row.
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1 FROM payments.peer_item WHERE run = ? AND matched = ? LIMIT 1
+                """)) {
+            ps.setObject(1, runId);
+            ps.setObject(2, c.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return null;
+                }
+            }
+        }
+        return c.id();
+    }
+
+    private record ExistingPeerItem(
+            UUID id, String peerCode, LocalDate cutoffDate, String externalRef, String peerRef,
+            Book book, String currency, long amountPiastres, RailDirection direction,
+            UUID matchedAttemptId, String statementDigest) {}
+
+    private Optional<ExistingPeerItem> findPeerItem(
+            Connection conn, UUID runId, String adapter, String statementRef, int seq) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, peer_code, cutoff_date, external_ref, peer_ref, book, currency,
+                       amount, direction, matched, statement_digest
+                FROM payments.peer_item
+                WHERE run = ? AND adapter = ? AND statement_ref = ? AND seq = ?
+                """)) {
+            ps.setObject(1, runId);
+            ps.setString(2, adapter);
+            ps.setString(3, statementRef);
+            ps.setInt(4, seq);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new ExistingPeerItem(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("peer_code"),
+                        rs.getDate("cutoff_date").toLocalDate(),
+                        rs.getString("external_ref"),
+                        rs.getString("peer_ref"),
+                        Book.valueOf(rs.getString("book")),
+                        rs.getString("currency"),
+                        rs.getLong("amount"),
+                        RailDirection.valueOf(rs.getString("direction")),
+                        rs.getObject("matched", UUID.class),
+                        rs.getString("statement_digest")));
+            }
+        }
+    }
+
+    private static long peerScopedGlBalance(
+            Connection conn, UUID runId, String adapter, String peerCode, Book book,
+            String glCode, Side normalSide, LocalDate upToBusinessDate) throws SQLException {
+        String sql = """
+                SELECT COALESCE(SUM(CASE WHEN l.side = ? THEN l.amount ELSE -l.amount END), 0)
+                FROM ledger.line l
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                JOIN ledger.journal j ON j.run = l.run AND j.id = l.journal
+                JOIN ledger.period p ON p.run = j.run AND p.id = j.period
+                JOIN ledger.line_detail d ON d.run = l.run AND d.journal = l.journal AND d.seq = l.seq AND d.instruction IS NOT NULL
+                JOIN payments.settlement_attempt sa ON sa.run = d.run AND sa.instruction = d.instruction
+                WHERE l.run = ? AND l.book = ? AND g.code = ?
+                  AND sa.adapter = ? AND sa.peer_code = ?
+                  AND (?::date IS NULL OR p.business_date <= ?::date)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, normalSide.name());
+            ps.setObject(2, runId);
+            ps.setString(3, book.name());
+            ps.setString(4, glCode);
+            ps.setString(5, adapter);
+            ps.setString(6, peerCode);
+            if (upToBusinessDate == null) {
+                ps.setNull(7, java.sql.Types.DATE);
+                ps.setNull(8, java.sql.Types.DATE);
+            } else {
+                Date d = Date.valueOf(upToBusinessDate);
+                ps.setDate(7, d);
+                ps.setDate(8, d);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     public static long glBalance(Connection conn, UUID runId, Book book, String glCode, Side normalSide, LocalDate upToBusinessDate)

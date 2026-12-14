@@ -104,12 +104,19 @@ public final class PeerRailsAndScheduleAcceptanceTest {
             assertEquals(settled.releaseJournalId(), replay.releaseJournalId());
             assertEquals(130_000L, PositionService.getPosition(conn, fx.runId(), fx.convAccountId()).orElseThrow().booked());
 
-            // Settled return starts a NEW opposite payment linked to parent
-            SettlementAttemptView ret = rails.initiateSettledReturn(conn, day2Ctx, settled.id(), "EXT-RET-300", 30_000L);
-            assertEquals(RailDirection.OUTGOING, ret.direction());
-            assertEquals("ACCEPTED", ret.state());
-            SettlementAttemptView retSettled = rails.settleOutgoing(conn, day2Ctx, ret.id(), "PEER-RET-300", day2, null);
-            assertEquals("SETTLED", retSettled.state());
+            // Settled return starts a NEW opposite payment linked to parent; cumulative returns capped at settled amount!
+            SettlementAttemptView ret1 = rails.initiateSettledReturn(conn, day2Ctx, settled.id(), "EXT-RET-200", 20_000L);
+            assertEquals(RailDirection.OUTGOING, ret1.direction());
+            assertEquals("ACCEPTED", ret1.state());
+            // Adversarial: second return of 15,000 would bring cumulative returns to 35,000 > 30,000 -> REJECTED!
+            RailsException overReturn = assertThrows(RailsException.class,
+                    () -> rails.initiateSettledReturn(conn, day2Ctx, settled.id(), "EXT-RET-OVER", 15_000L));
+            assertEquals(RailsErrorCode.REFUND_EXCEEDS_CAPTURED, overReturn.code());
+            // Remaining 10,000 succeeds and settles cleanly
+            SettlementAttemptView ret2 = rails.initiateSettledReturn(conn, day2Ctx, settled.id(), "EXT-RET-100", 10_000L);
+            rails.settleOutgoing(conn, day2Ctx, ret1.id(), "PEER-RET-200", day2, null);
+            SettlementAttemptView ret2Settled = rails.settleOutgoing(conn, day2Ctx, ret2.id(), "PEER-RET-100", day2, null);
+            assertEquals("SETTLED", ret2Settled.state());
             assertEquals(100_000L, PositionService.getPosition(conn, fx.runId(), fx.convAccountId()).orElseThrow().booked());
             assertEquals(0L, PeerRailService.glBalance(conn, fx.runId(), Book.CONV, "2100", Side.C, day2));
             assertNotNull(openDay2);
@@ -234,6 +241,11 @@ public final class PeerRailsAndScheduleAcceptanceTest {
                         RailDirection.valueOf(line.get("direction").asText())));
             }
 
+            // Also settle a second bank-side payment NOT present in peer statement -> must appear in missingFromPeerStatementRefs!
+            SettlementAttemptView outMissing = rails.submitOutgoing(conn, afterCutoffCtx, fx.convAccountId(),
+                    PaymentRail.GROSS, "SIM-RTGS", "PEER-EG-01", "EXT-RTGS-MISSING-FROM-PEER", 5_000L, null, null);
+            rails.settleOutgoing(conn, afterCutoffCtx, outMissing.id(), "PR-RTGS-MISS", P1TestSupport.DAY_1, null);
+
             PeerReconciliationReport report = rails.ingestPeerStatementAndReconcile(
                     conn, afterCutoffCtx, "SIM-RTGS", "PEER-EG-01", "STMT-RTGS-D1",
                     Book.CONV, P1TestSupport.DAY_1, stmtDigest, inputs);
@@ -241,9 +253,20 @@ public final class PeerRailsAndScheduleAcceptanceTest {
             assertEquals(1, report.matchedCount());
             assertEquals(1, report.unmatchedCount());
             assertEquals(List.of("EXT-RTGS-UNMATCHED"), report.unmatchedExternalRefs());
-            assertEquals(0L, report.gl2100BalancePiastres());
-            assertEquals(860_000L, report.gl1100BalancePiastres(),
-                    "1,000,000 cap - 200,000 vault + 100,000 deposit - 40,000 outgoing settlement = 860,000");
+            assertEquals(List.of("EXT-RTGS-MISSING-FROM-PEER"), report.missingFromPeerStatementRefs());
+            assertEquals(45_000L, report.bankSettledOutgoingPiastres());
+            assertEquals(40_000L, report.peerStatementOutgoingPiastres());
+            assertEquals(0L, report.peerOpenClearing2100Piastres());
+            assertEquals(855_000L, report.bookGl1100BalancePiastres(),
+                    "1,000,000 cap - 200,000 vault + 100,000 deposit - 40,000 - 5,000 = 855,000");
+
+            // Adversarial: re-ingesting same (statementRef, seq) with tampered amount must fail KEY_REUSED!
+            List<PeerStatementLineInput> tampered = List.of(
+                    new PeerStatementLineInput(1, "EXT-RTGS-001", "PR-RTGS-001", Book.CONV, "EGP", 99_999L, RailDirection.OUTGOING));
+            RailsException tamperedEx = assertThrows(RailsException.class,
+                    () -> rails.ingestPeerStatementAndReconcile(conn, afterCutoffCtx, "SIM-RTGS", "PEER-EG-01",
+                            "STMT-RTGS-D1", Book.CONV, P1TestSupport.DAY_1, stmtDigest, tampered));
+            assertEquals(RailsErrorCode.KEY_REUSED, tamperedEx.code());
 
             conn.commit();
         }
@@ -291,6 +314,22 @@ public final class PeerRailsAndScheduleAcceptanceTest {
             RailsException blockedFuture = assertThrows(RailsException.class,
                     () -> schedules.executeOccurrence(conn, ctx, bill.id(), juneDate, "SIM-BILL"));
             assertEquals(RailsErrorCode.INVALID_STATE, blockedFuture.code());
+
+            // Adversarial PY03 cadence check: off-cadence date on MONTHLY schedule rejected!
+            ScheduleView monthly2 = schedules.createExternalBillSchedule(conn, ctx, "BILL-WATER-01",
+                    fx.convAccountId(), "EG-WATER", "MTR-2", "PEER-BILL-01",
+                    PaymentRail.BATCH, 5_000L, ScheduleCadence.MONTHLY,
+                    P1TestSupport.DAY_1, P1TestSupport.DAY_1.plusMonths(3));
+            RailsException offCadence = assertThrows(RailsException.class,
+                    () -> schedules.executeOccurrence(conn, ctx, monthly2.id(), P1TestSupport.DAY_1.plusDays(4), "SIM-BILL"));
+            assertEquals(RailsErrorCode.INVALID_INPUT, offCadence.code());
+
+            // Collision-free check: second account (ISL) using identical clientScheduleId "BILL-ELEC-01" executes cleanly!
+            ScheduleView islBill = schedules.createExternalBillSchedule(conn, ctx, "BILL-ELEC-01",
+                    fx.islAccountId(), "EG-ELEC", "METER-ISL", "PEER-BILL-01",
+                    PaymentRail.BATCH, 10_000L, ScheduleCadence.ONCE, P1TestSupport.DAY_1, P1TestSupport.DAY_1);
+            ScheduleOccurrenceView islOcc = schedules.executeOccurrence(conn, ctx, islBill.id(), P1TestSupport.DAY_1, "SIM-BILL");
+            assertEquals("POSTED", islOcc.state());
 
             conn.commit();
         }

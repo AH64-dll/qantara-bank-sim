@@ -1,5 +1,5 @@
 -- P1 Operations: Database-enforced invariants for cards, ATM sessions,
--- peer settlement, peer statement lines, return lineage, and scheduled bills.
+-- peer settlement, peer statement lines, cumulative return caps, and scheduled bills.
 -- Owned by Operations (db/payments/rails/).
 
 CREATE TRIGGER payments_card_operation_immutable
@@ -41,6 +41,7 @@ DECLARE
     inst_status text;
     inst_expiry date;
     inst_limit bigint;
+    open_date date;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'Card authorization cannot be deleted' USING ERRCODE = '55000';
@@ -60,6 +61,15 @@ BEGIN
 
         IF inst_status <> 'ACTIVE' THEN
             RAISE EXCEPTION 'Card instrument % is % and cannot authorize new spending', NEW.instrument, inst_status
+                USING ERRCODE = '55000';
+        END IF;
+
+        SELECT business_date INTO open_date
+        FROM ledger.period
+        WHERE run = NEW.run AND state = 'OPEN'
+        LIMIT 1;
+        IF open_date IS NOT NULL AND open_date > inst_expiry THEN
+            RAISE EXCEPTION 'Card instrument % expired on % (current business date %)', NEW.instrument, inst_expiry, open_date
                 USING ERRCODE = '55000';
         END IF;
 
@@ -211,7 +221,8 @@ BEGIN
     IF NEW.kind = 'RETURN' THEN
         SELECT i.kind, i.state INTO parent_kind, parent_state
         FROM payments.instruction i
-        WHERE i.run = NEW.run AND i.id = NEW.parent;
+        WHERE i.run = NEW.run AND i.id = NEW.parent
+        FOR UPDATE;
 
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Return parent instruction % not found in run %', NEW.parent, NEW.run
@@ -237,6 +248,51 @@ CREATE TRIGGER payments_instruction_validate_return_parent
     FOR EACH ROW
     WHEN (NEW.kind = 'RETURN')
     EXECUTE FUNCTION payments.validate_return_parent_instruction();
+
+CREATE FUNCTION payments.verify_return_cumulative_cap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    inst_kind text;
+    parent_id uuid;
+    parent_amount numeric;
+    returned_sum numeric;
+BEGIN
+    SELECT kind, parent INTO inst_kind, parent_id
+    FROM payments.instruction
+    WHERE run = NEW.run AND id = NEW.instruction;
+
+    IF inst_kind = 'RETURN' AND parent_id IS NOT NULL THEN
+        SELECT sa.amount::numeric INTO parent_amount
+        FROM payments.settlement_attempt sa
+        WHERE sa.run = NEW.run AND sa.instruction = parent_id
+        FOR UPDATE;
+
+        IF parent_amount IS NOT NULL THEN
+            SELECT COALESCE(SUM(r.total::numeric), 0) INTO returned_sum
+            FROM payments.instruction i
+            JOIN payments.instruction_revision r
+              ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
+            WHERE i.run = NEW.run
+              AND i.parent = parent_id
+              AND i.kind = 'RETURN'
+              AND i.state NOT IN ('REJECTED', 'CANCELLED', 'FAILED');
+
+            IF returned_sum > parent_amount THEN
+                RAISE EXCEPTION 'Cumulative return total % exceeds original settled payment amount % for parent %',
+                    returned_sum, parent_amount, parent_id
+                    USING ERRCODE = '23514';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER payments_return_cumulative_cap_verify
+    AFTER INSERT ON payments.instruction_revision
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION payments.verify_return_cumulative_cap();
 
 CREATE FUNCTION payments.validate_peer_item_write() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -270,7 +326,7 @@ BEGIN
     END IF;
 
     IF NEW.matched IS NOT NULL THEN
-        SELECT adapter, peer_code, external_ref, book, currency, amount, direction
+        SELECT adapter, peer_code, external_ref, peer_ref, book, currency, amount, direction, state, settlement_date
         INTO att
         FROM payments.settlement_attempt
         WHERE run = NEW.run AND id = NEW.matched;
@@ -279,14 +335,24 @@ BEGIN
             RAISE EXCEPTION 'Matched settlement attempt % not found', NEW.matched USING ERRCODE = '23503';
         END IF;
 
+        IF att.state <> 'SETTLED' THEN
+            RAISE EXCEPTION 'Peer item % can only match SETTLED settlement attempt % (state=%)',
+                NEW.id, NEW.matched, att.state
+                USING ERRCODE = '23514';
+        END IF;
+
         IF att.adapter <> NEW.adapter
            OR att.peer_code <> NEW.peer_code
            OR att.external_ref <> NEW.external_ref
+           OR att.peer_ref IS DISTINCT FROM NEW.peer_ref
            OR att.book <> NEW.book
            OR att.currency <> NEW.currency
            OR att.amount <> NEW.amount
-           OR att.direction <> NEW.direction THEN
-            RAISE EXCEPTION 'Peer item % does not match settlement attempt % economic fields', NEW.id, NEW.matched
+           OR att.direction <> NEW.direction
+           OR att.settlement_date IS NULL
+           OR att.settlement_date > NEW.cutoff_date THEN
+            RAISE EXCEPTION 'Peer item % does not match settlement attempt % economic fields, peer_ref or cutoff',
+                NEW.id, NEW.matched
                 USING ERRCODE = '23514';
         END IF;
     END IF;
@@ -298,6 +364,45 @@ $$;
 CREATE TRIGGER payments_peer_item_validate_write
     BEFORE INSERT OR UPDATE OR DELETE ON payments.peer_item
     FOR EACH ROW EXECUTE FUNCTION payments.validate_peer_item_write();
+
+CREATE FUNCTION payments.validate_schedule_write() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Payment schedule cannot be deleted' USING ERRCODE = '55000';
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.client_schedule_id <> OLD.client_schedule_id
+           OR NEW.kind <> OLD.kind
+           OR NEW.source_account <> OLD.source_account
+           OR NEW.source_book <> OLD.source_book
+           OR NEW.target_account IS DISTINCT FROM OLD.target_account
+           OR NEW.biller_code IS DISTINCT FROM OLD.biller_code
+           OR NEW.biller_ref IS DISTINCT FROM OLD.biller_ref
+           OR NEW.peer_code IS DISTINCT FROM OLD.peer_code
+           OR NEW.rail IS DISTINCT FROM OLD.rail
+           OR NEW.amount <> OLD.amount
+           OR NEW.currency <> OLD.currency
+           OR NEW.cadence <> OLD.cadence
+           OR NEW.start_date <> OLD.start_date
+           OR NEW.end_date IS DISTINCT FROM OLD.end_date THEN
+            RAISE EXCEPTION 'Payment schedule economic terms are immutable' USING ERRCODE = '55000';
+        END IF;
+
+        IF OLD.status IN ('CANCELLED', 'COMPLETED') AND NEW.status <> OLD.status THEN
+            RAISE EXCEPTION 'Terminal schedule status % cannot transition to %', OLD.status, NEW.status
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER payments_schedule_validate_write
+    BEFORE INSERT OR UPDATE OR DELETE ON payments.schedule
+    FOR EACH ROW EXECUTE FUNCTION payments.validate_schedule_write();
 
 CREATE FUNCTION payments.validate_schedule_occurrence_write() RETURNS trigger
 LANGUAGE plpgsql AS $$

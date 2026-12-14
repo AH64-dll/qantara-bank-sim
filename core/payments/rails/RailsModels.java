@@ -77,7 +77,7 @@ public final class RailsModels {
         }
 
         public long refundablePiastres() {
-            return netCapturedPiastres() - refundedPiastres;
+            return settledPiastres - refundedPiastres;
         }
     }
 
@@ -164,11 +164,16 @@ public final class RailsModels {
             int matchedCount,
             int unmatchedCount,
             List<String> unmatchedExternalRefs,
-            long gl1100BalancePiastres,
-            long gl1110BalancePiastres,
-            long gl2100BalancePiastres,
-            long gl2110BalancePiastres,
-            long gl2130BalancePiastres) {}
+            List<String> missingFromPeerStatementRefs,
+            long bankSettledOutgoingPiastres,
+            long bankSettledIncomingPiastres,
+            long peerStatementOutgoingPiastres,
+            long peerStatementIncomingPiastres,
+            long peerOpenClearing1110Piastres,
+            long peerOpenClearing2100Piastres,
+            long peerOpenClearing2130Piastres,
+            long bookGl1100BalancePiastres,
+            long bookGl2110BalancePiastres) {}
 
     // ---- PY03 Scheduled Payments & Bills ----
 

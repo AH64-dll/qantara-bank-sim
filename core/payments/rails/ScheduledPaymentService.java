@@ -30,6 +30,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -75,7 +76,8 @@ public final class ScheduledPaymentService {
         if (existing.isPresent()) {
             ScheduleView s = existing.get();
             if (s.kind() == ScheduleKind.INTERNAL_TRANSFER && targetAccountId.equals(s.targetAccountId())
-                    && s.amountPiastres() == amountPiastres && s.cadence() == cadence && s.startDate().equals(startDate)) {
+                    && s.amountPiastres() == amountPiastres && s.cadence() == cadence
+                    && s.startDate().equals(startDate) && Objects.equals(s.endDate(), endDate)) {
                 return s;
             }
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "clientScheduleId",
@@ -136,7 +138,8 @@ public final class ScheduledPaymentService {
             ScheduleView s = existing.get();
             if (s.kind() == ScheduleKind.EXTERNAL_BILL && billerCode.equals(s.billerCode())
                     && billerRef.equals(s.billerRef()) && peerCode.equals(s.peerCode())
-                    && s.amountPiastres() == amountPiastres && s.cadence() == cadence && s.startDate().equals(startDate)) {
+                    && s.rail() == rail && s.amountPiastres() == amountPiastres && s.cadence() == cadence
+                    && s.startDate().equals(startDate) && Objects.equals(s.endDate(), endDate)) {
                 return s;
             }
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "clientScheduleId",
@@ -186,7 +189,7 @@ public final class ScheduledPaymentService {
         Objects.requireNonNull(scheduledDate, "scheduledDate");
         ScheduleView sched = lockSchedule(conn, ctx.runId(), scheduleId, ctx.correlationId());
         AccountInfo src = auth.requireActiveAccount(conn, ctx.runId(), sched.sourceAccountId(), ctx.correlationId(), "sourceAccountId");
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_EXECUTE_SCHEDULE, RailsAuthorization.PURPOSE_PAYMENT_OPS,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_EXECUTE_SCHEDULE, RailsAuthorization.PURPOSE_PAYMENT_OPS,
                 "ACCOUNT", src.id(), src.branchId(), src.book(), sched.amountPiastres());
 
         // Check if this occurrence already exists (unique per schedule + scheduledDate).
@@ -212,15 +215,23 @@ public final class ScheduledPaymentService {
             throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "scheduledDate",
                     "scheduledDate is outside schedule active date range");
         }
+        if (!matchesCadence(sched.startDate(), sched.cadence(), scheduledDate)) {
+            throw new RailsException(RailsErrorCode.INVALID_INPUT, ctx.correlationId(), "scheduledDate",
+                    "scheduledDate " + scheduledDate + " does not align with cadence " + sched.cadence()
+                            + " starting " + sched.startDate());
+        }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_EXECUTE_SCHEDULE, RailsAuthorization.PURPOSE_PAYMENT_OPS, sched.amountPiastres());
 
-        UUID occId = UUID.nameUUIDFromBytes(("sched-occ:" + ctx.runId() + ":" + scheduleId + ":" + scheduledDate)
-                .getBytes(StandardCharsets.UTF_8));
+        UUID occId = existing.map(ScheduleOccurrenceView::id).orElseGet(() ->
+                UUID.nameUUIDFromBytes(("sched-occ:" + ctx.runId() + ":" + scheduleId + ":" + scheduledDate)
+                        .getBytes(StandardCharsets.UTF_8)));
         UUID instructionId;
         UUID journalId;
         String occState;
 
         if (sched.kind() == ScheduleKind.EXTERNAL_BILL) {
-            String extRef = "PY03:" + sched.clientScheduleId() + ":" + scheduledDate;
+            String extRef = "PY03:" + scheduleId + ":" + scheduledDate;
             SettlementAttemptView att = peerRailService.submitOutgoing(
                     conn, ctx, sched.sourceAccountId(), sched.rail(), adapterForExternalBill,
                     sched.peerCode(), extRef, sched.amountPiastres(), null, null);
@@ -241,7 +252,7 @@ public final class ScheduledPaymentService {
 
             RailsAuthorization.insertInstructionAndRevision(
                     conn, ctx.runId(), instructionId, revisionId, "TRANSFER", owner,
-                    "PY03:" + sched.clientScheduleId() + ":" + scheduledDate, hash, "APPROVED", null,
+                    "PY03:" + scheduleId + ":" + scheduledDate, hash, "APPROVED", null,
                     src.id(), tgt.id(), null, src.branchId(), sched.amountPiastres(),
                     ctx.policy(), "PY03 scheduled transfer " + scheduledDate,
                     ctx.asOf(), ctx.actorId(), ctx.correlationId());
@@ -296,24 +307,58 @@ public final class ScheduledPaymentService {
                     ctx.asOf(), ctx.actorId(), ctx.correlationId());
         }
 
-        try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO payments.schedule_occurrence (
-                    run, id, schedule, scheduled_date, state, instruction, journal, executed_at, actor, correlation
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """)) {
-            ps.setObject(1, ctx.runId());
-            ps.setObject(2, occId);
-            ps.setObject(3, scheduleId);
-            ps.setDate(4, Date.valueOf(scheduledDate));
-            ps.setString(5, occState);
-            ps.setObject(6, instructionId);
-            ps.setObject(7, journalId);
-            ps.setTimestamp(8, Timestamp.from(ctx.asOf()));
-            ps.setObject(9, ctx.actorId());
-            ps.setObject(10, ctx.correlationId());
-            ps.executeUpdate();
+        if (existing.isPresent()) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE payments.schedule_occurrence
+                    SET state = ?, instruction = ?, journal = ?, executed_at = ?,
+                        version = version + 1, updated_at = now(), actor = ?, correlation = ?
+                    WHERE run = ? AND id = ?
+                    """)) {
+                ps.setString(1, occState);
+                ps.setObject(2, instructionId);
+                ps.setObject(3, journalId);
+                ps.setTimestamp(4, Timestamp.from(ctx.asOf()));
+                ps.setObject(5, ctx.actorId());
+                ps.setObject(6, ctx.correlationId());
+                ps.setObject(7, ctx.runId());
+                ps.setObject(8, occId);
+                ps.executeUpdate();
+            }
+        } else {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    INSERT INTO payments.schedule_occurrence (
+                        run, id, schedule, scheduled_date, state, instruction, journal, executed_at, actor, correlation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """)) {
+                ps.setObject(1, ctx.runId());
+                ps.setObject(2, occId);
+                ps.setObject(3, scheduleId);
+                ps.setDate(4, Date.valueOf(scheduledDate));
+                ps.setString(5, occState);
+                ps.setObject(6, instructionId);
+                ps.setObject(7, journalId);
+                ps.setTimestamp(8, Timestamp.from(ctx.asOf()));
+                ps.setObject(9, ctx.actorId());
+                ps.setObject(10, ctx.correlationId());
+                ps.executeUpdate();
+            }
         }
         return findOccurrence(conn, ctx.runId(), scheduleId, scheduledDate).orElseThrow();
+    }
+
+    static boolean matchesCadence(LocalDate startDate, ScheduleCadence cadence, LocalDate candidate) {
+        if (candidate.isBefore(startDate)) {
+            return false;
+        }
+        return switch (cadence) {
+            case ONCE -> candidate.equals(startDate);
+            case DAILY -> true;
+            case WEEKLY -> ChronoUnit.DAYS.between(startDate, candidate) % 7 == 0;
+            case MONTHLY -> {
+                long months = ChronoUnit.MONTHS.between(startDate.withDayOfMonth(1), candidate.withDayOfMonth(1));
+                yield months >= 0 && candidate.equals(startDate.plusMonths(months));
+            }
+        };
     }
 
     /**

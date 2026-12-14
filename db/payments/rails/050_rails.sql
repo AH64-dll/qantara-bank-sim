@@ -22,6 +22,7 @@ CREATE TABLE payments.instrument (
     correlation uuid NOT NULL,
     PRIMARY KEY (run, id),
     UNIQUE (run, synthetic_token),
+    UNIQUE (run, id, account, book),
     FOREIGN KEY (run, account, book) REFERENCES accounts.account(run, id, book),
     FOREIGN KEY (run, actor) REFERENCES organization.actor(run, id)
 );
@@ -58,15 +59,14 @@ CREATE TABLE payments.card_authorization (
     UNIQUE (run, instruction),
     UNIQUE (run, hold),
     UNIQUE (run, auth_code),
-    FOREIGN KEY (run, instrument) REFERENCES payments.instrument(run, id),
+    FOREIGN KEY (run, instrument, account, book) REFERENCES payments.instrument(run, id, account, book),
     FOREIGN KEY (run, account, book) REFERENCES accounts.account(run, id, book),
     FOREIGN KEY (run, instruction) REFERENCES payments.instruction(run, id),
     FOREIGN KEY (run, hold) REFERENCES accounts.hold(run, id),
     FOREIGN KEY (run, actor) REFERENCES organization.actor(run, id),
     CHECK (captured_amount + released_amount <= authorized_amount),
-    CHECK (settled_amount <= captured_amount),
-    CHECK (reversed_amount <= captured_amount),
-    CHECK (refunded_amount <= captured_amount - reversed_amount)
+    CHECK (settled_amount + reversed_amount <= captured_amount),
+    CHECK (refunded_amount <= settled_amount)
 );
 
 CREATE INDEX payments_card_authorization_instrument_state_idx
@@ -147,7 +147,9 @@ CREATE TABLE payments.rail_cutoff (
     rail text NOT NULL CHECK (rail IN ('INSTANT', 'BATCH', 'GROSS')),
     cutoff_time time NOT NULL,
     active boolean NOT NULL DEFAULT true,
+    version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
     actor uuid NOT NULL,
     correlation uuid NOT NULL,
     PRIMARY KEY (run, id),
@@ -218,6 +220,7 @@ CREATE TABLE payments.peer_item (
     direction text NOT NULL CHECK (direction IN ('OUTGOING', 'INCOMING')),
     matched uuid,
     statement_digest text NOT NULL CHECK (statement_digest ~ '^[a-f0-9]{64}$'),
+    version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     actor uuid NOT NULL,
@@ -227,6 +230,10 @@ CREATE TABLE payments.peer_item (
     FOREIGN KEY (run, matched) REFERENCES payments.settlement_attempt(run, id),
     FOREIGN KEY (run, actor) REFERENCES organization.actor(run, id)
 );
+
+CREATE UNIQUE INDEX payments_peer_item_matched_uq
+    ON payments.peer_item (run, matched)
+    WHERE matched IS NOT NULL;
 
 CREATE INDEX payments_peer_item_unmatched_idx
     ON payments.peer_item (run, peer_code, cutoff_date)

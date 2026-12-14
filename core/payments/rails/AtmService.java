@@ -1,5 +1,6 @@
 package bank.payments.rails;
 
+import bank.access.AccessDenialCode;
 import bank.access.AccessService;
 import bank.access.ScopedPrincipal;
 import bank.accounting.AccountPosition;
@@ -29,6 +30,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -80,8 +82,13 @@ public final class AtmService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "cashUnit",
                     "Both vault and ATM cash units must be OPEN");
         }
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
-                "BRANCH", atm.branchId(), atm.branchId(), atm.book(), amountPiastres);
+        // Authorize BOTH source vault branch AND target ATM branch (prevents cross-branch vault bypass).
+        var vaultGrant = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+                "BRANCH", vault.branchId(), vault.branchId(), vault.book(), amountPiastres);
+        var atmGrant = vault.branchId().equals(atm.branchId())
+                ? vaultGrant
+                : auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+                        "BRANCH", atm.branchId(), atm.branchId(), atm.book(), amountPiastres);
 
         if (vault.balance() < amountPiastres) {
             throw new RailsException(RailsErrorCode.INSUFFICIENT_ATM_CASH, ctx.correlationId(), "amount",
@@ -136,9 +143,15 @@ public final class AtmService {
         PostingResult recvPosted = LedgerService.post(conn, recvReq);
 
         if (!shipPosted.idempotentReplay()) {
+            auth.reserveDailyCapIfPresent(conn, ctx, vaultGrant,
+                    RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH, amountPiastres);
             updateCashUnitBalance(conn, ctx, vault.id(), vault.balance() - amountPiastres);
         }
         if (!recvPosted.idempotentReplay()) {
+            if (!atmGrant.grantId().equals(vaultGrant.grantId())) {
+                auth.reserveDailyCapIfPresent(conn, ctx, atmGrant,
+                        RailsAuthorization.ACTION_LOAD_ATM, RailsAuthorization.PURPOSE_ATM_CASH, amountPiastres);
+            }
             updateCashUnitBalance(conn, ctx, atm.id(), atm.balance() + amountPiastres);
         }
         return recvPosted.journalId();
@@ -181,7 +194,7 @@ public final class AtmService {
             throw new RailsException(RailsErrorCode.BOOK_MISMATCH, ctx.correlationId(), "book",
                     "ATM cash unit book must match customer account book");
         }
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_RESERVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_RESERVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
                 "ACCOUNT", acct.id(), atm.branchId(), acct.book(), amountPiastres);
 
         Optional<AtmSessionView> existing = findSessionByTerminalRef(conn, ctx.runId(), terminalRef);
@@ -193,6 +206,8 @@ public final class AtmService {
             throw new RailsException(RailsErrorCode.CONFLICT, ctx.correlationId(), "terminalRef",
                     "ATM terminalRef already exists with different terms");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_RESERVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH, amountPiastres);
 
         if (atm.balance() < amountPiastres) {
             throw new RailsException(RailsErrorCode.INSUFFICIENT_ATM_CASH, ctx.correlationId(), "amount",
@@ -249,7 +264,7 @@ public final class AtmService {
      */
     public AtmSessionView confirmDispense(Connection conn, RailsContext ctx, UUID sessionId) throws SQLException {
         AtmSessionView session = lockSession(conn, ctx.runId(), sessionId, ctx.correlationId());
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_DISPENSE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_DISPENSE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
                 "ACCOUNT", session.accountId(), session.branchId(), session.book(), session.amountPiastres());
 
         if ("DISPENSED".equals(session.state()) || "RESOLVED_DISPENSED".equals(session.state())) {
@@ -259,6 +274,8 @@ public final class AtmService {
             throw new RailsException(RailsErrorCode.INVALID_STATE, ctx.correlationId(), "sessionId",
                     "ATM session is in state " + session.state() + " and cannot confirm direct dispense");
         }
+        auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                RailsAuthorization.ACTION_DISPENSE_ATM, RailsAuthorization.PURPOSE_ATM_CASH, session.amountPiastres());
 
         CashUnitRow atm = lockCashUnit(conn, ctx.runId(), session.cashUnitId(), ctx.correlationId());
         if (atm.balance() < session.amountPiastres()) {
@@ -406,7 +423,7 @@ public final class AtmService {
                     "Independent terminalJournalRef and 64-hex SHA-256 terminalEvidenceDigest are required");
         }
         AtmSessionView session = lockSession(conn, ctx.runId(), sessionId, ctx.correlationId());
-        auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_RESOLVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
+        var grantDecision = auth.requireGrant(conn, ctx, RailsAuthorization.ACTION_RESOLVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH,
                 "ACCOUNT", session.accountId(), session.branchId(), session.book(), session.amountPiastres());
 
         if ("RESOLVED_DISPENSED".equals(session.state()) || "RESOLVED_RELEASED".equals(session.state())) {
@@ -428,9 +445,13 @@ public final class AtmService {
             throw new RailsException(RailsErrorCode.FORBIDDEN, ctx.correlationId(), "actor",
                     "Human resolver person required for independent ATM resolution");
         }
-        // Verify resolver is distinct from the actor who opened/reserved the session.
+        // Verify resolver is distinct from the actor who opened/reserved the session, and audit denials.
         UUID sessionInitiatorPerson = findActorPerson(conn, ctx.runId(), loadSessionCreatorActor(conn, ctx.runId(), sessionId));
         if (sessionInitiatorPerson != null && sessionInitiatorPerson.equals(resolver.personId())) {
+            auth.accessService().audit().recordDenial(conn, ctx.runId(), resolver.actorId(), resolver.personId(), null,
+                    RailsAuthorization.ACTION_RESOLVE_ATM, "CASE", session.discrepancyCaseId(),
+                    PURPOSE_ATM_RECONCILIATION, ctx.policy(), AccessDenialCode.SELF_APPROVAL,
+                    ctx.asOf(), ctx.correlationId(), Map.of("reason", "atm_resolver_equals_initiator"));
             throw new RailsException(RailsErrorCode.SELF_APPROVAL, ctx.correlationId(), "resolver",
                     "ATM discrepancy resolver must be distinct from session initiator");
         }
@@ -452,6 +473,8 @@ public final class AtmService {
         String nextSessionState;
         String nextInstState;
         if (confirmedDispensed) {
+            auth.reserveDailyCapIfPresent(conn, ctx, grantDecision,
+                    RailsAuthorization.ACTION_RESOLVE_ATM, RailsAuthorization.PURPOSE_ATM_CASH, session.amountPiastres());
             CashUnitRow atm = lockCashUnit(conn, ctx.runId(), session.cashUnitId(), ctx.correlationId());
             if (atm.balance() < session.amountPiastres()) {
                 throw new RailsException(RailsErrorCode.INSUFFICIENT_ATM_CASH, ctx.correlationId(), "amount",
@@ -480,22 +503,37 @@ public final class AtmService {
                                     LineDetailRef.instruction(session.instructionId()),
                                     LineDetailRef.evidence(evidenceId))
                     ));
-            HoldRecord.CaptureResult cap;
+            HoldRecord hold = HoldService.getHold(conn, ctx.runId(), session.holdId()).orElseThrow();
+            PostingResult posted;
             try {
-                cap = HoldService.captureHold(conn, ctx.runId(), session.holdId(), session.amountPiastres(), true, req);
+                if (hold.state() == bank.accounting.HoldState.ACTIVE && ctx.asOf().isBefore(hold.expires())) {
+                    posted = HoldService.captureHold(conn, ctx.runId(), session.holdId(), session.amountPiastres(), true, req).posting();
+                } else {
+                    if (hold.state() == bank.accounting.HoldState.ACTIVE && !ctx.asOf().isBefore(hold.expires())) {
+                        HoldService.expireHold(conn, ctx.runId(), session.holdId(), ctx.asOf(), ctx.actorId(), ctx.correlationId());
+                    }
+                    posted = LedgerService.post(conn, req);
+                }
             } catch (AccountingException ex) {
                 throw CardService.mapAccountingException(ex, ctx.correlationId());
             }
-            if (!cap.posting().idempotentReplay()) {
+            if (!posted.idempotentReplay()) {
                 updateCashUnitBalance(conn, ctx, atm.id(), atm.balance() - session.amountPiastres());
             }
-            dispenseJournalId = cap.posting().journalId();
+            dispenseJournalId = posted.journalId();
             nextSessionState = "RESOLVED_DISPENSED";
             nextInstState = "SETTLED";
         } else {
+            HoldRecord hold = HoldService.getHold(conn, ctx.runId(), session.holdId()).orElseThrow();
             try {
-                HoldService.releaseHold(conn, ctx.runId(), session.holdId(), session.amountPiastres(),
-                        ctx.actorId(), ctx.correlationId());
+                if (hold.state() == bank.accounting.HoldState.ACTIVE) {
+                    if (!ctx.asOf().isBefore(hold.expires())) {
+                        HoldService.expireHold(conn, ctx.runId(), session.holdId(), ctx.asOf(), ctx.actorId(), ctx.correlationId());
+                    } else {
+                        HoldService.releaseHold(conn, ctx.runId(), session.holdId(), session.amountPiastres(),
+                                ctx.actorId(), ctx.correlationId());
+                    }
+                }
             } catch (AccountingException ex) {
                 throw CardService.mapAccountingException(ex, ctx.correlationId());
             }
