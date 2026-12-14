@@ -6,11 +6,11 @@ Each decision covers only the indicated revision, ticket scope and synthetic ORG
 |---|---|---|---|
 | F0 · EG01 | `368584b` | `20261213T173306Z-155604` | Accepted after independent platform reproduction. All 191 API vectors agreed across Java, Go and TypeScript. Two builds matched. Restoration, generated worker bindings and in-memory RPC tests passed. Network worker transport remains open. |
 | F1 · EG01 EG07 | `6e7d25a` | `20261213T173818Z-181791` | Accepted for local persistence after independent evidence review. Restart, isolated reset, staged restore, migration history checks and command replay passed. Hosted recovery and writer fencing remain open. |
-| F2 · EG02 EG06 | `cf79fa4` | `20261214T022334Z-759299` | Finance hold. Tests cover dated close, atomic rollback, single-use reciprocal pairs, direct clearing, reversal binding, concurrency and recovery. Independent review of migration 016 remains open. |
-| F3 · EG03 EG05 EG07 EG09 | `cf79fa4` | `20261214T022334Z-759296` | Audit hold. Tests cover overlapping authorities, privileged roles, case denials, revoker audit, concurrent quorum and shared grant limits across books. Independent review of migration 023 and daily limits remains open. |
+| F2 · EG02 EG06 | `5423995` | `20261214T025352Z-834079` | Finance hold. Tests cover dated close, atomic rollback, single-use reciprocal pairs, direct clearing, reversal binding, concurrency and recovery. Independent review of migrations 016 and 017 remains open. |
+| F3 · EG03 EG05 EG07 EG09 | `5423995` | `20261214T025353Z-834764` | Audit hold. Tests cover overlapping authorities, privileged roles, case denials, revoker audit, concurrent quorum and shared grant limits across books. Independent review of migration 023 and daily limits remains open. |
 | F4 · EG02 EG08 | `6177ed3` | `20261213T173644Z-170949` | Accepted after independent finance reproduction. Eight groups passed with 43 invalid cases rejected. Restarted streams matched uninterrupted runs. The offline planner materializes the full plan. Live execution and scale remain open. |
 | F5 · EG01 EG10 | `eba8ff3` | `20261213T223457Z-556384` | Accepted after independent recheck. All five English and Arabic PDF pages carry the simulation label. PDF extraction now fails closed. Both terminal decisions lock editing, disconnect and revision controls. Eleven unit tests and twelve Chromium checks passed. Human language and assistive technology reviews remain open. |
-| D1 · EG04 EG06 EG07 EG09 | `f6d616e` | `20261214T024535Z-810316` | Accounting hold pending independent recheck and F2 and F3 acceptance. Tests cover hold ownership, stable capture IDs, closure races, recipient privacy and exhausted-limit replay across Cairo midnight. Product review migration 040 was independently accepted at 8b3e45b. Migrations 041–043 need review. |
+| D1 · EG04 EG06 EG07 EG09 | `5423995` | `20261214T025352Z-834295` | Accounting hold pending independent recheck and F2 and F3 acceptance. Tests cover hold ownership, stable capture IDs, closure races, recipient privacy and exhausted-limit replay across Cairo midnight. Product review migration 040 was independently accepted at 8b3e45b. Migrations 041–043 need review. |
 
 D1 depends on F2 and F3 approval. No downstream ticket inherits acceptance from a component test. All amounts, identities, adapters and policy controls are for simulation. Legal review, public deployment and real banking activity are outside these decisions.
 
@@ -45,3 +45,11 @@ The independent rechecks for these three tickets were interrupted by provider qu
 | F0 signed close | `7e29639` | `20261214T024824Z-815967` | Both builds matched all 13 digests. Java, Go and TypeScript each passed 191 original vectors and 32 close cases. Checks cover trusted context, active books, individually balanced totals, tampering and canonical signatures. All four documented API examples matched. Independent Platform review remains open. |
 
 The snapshot proof exercises the wire format using a temporary test key. The deployed signer, HTTP handlers and integrated browser flows still require implementation and independent review.
+
+## Stale close and recovery at `5423995`
+
+Before migration 017, run `F2/20261214T025125Z-823093` reproduced two failures. A stale transaction could roll a period with an invalid cutoff or seal without a committed fee. The four clean regression cases now require SQLSTATE `40001` under both repeatable read and serializable isolation. A fresh transaction includes the fee.
+
+The F2 restart test resumed from one durable checkpoint. The uninterrupted, resumed and replayed seals produced the same digest across eight steps. A next-day deposit changed the live balance to 26 EGP while the sealed balance stayed at 20 EGP. See the F2 run above for `report.json`.
+
+The clean exports passed 31 F2, 19 F3 and 18 D1 cases before restart and 1, 1 and 2 respectively after restart. All six phases used the same application classes with zero skips. Independent approval and measurements of journal write contention remain open.
