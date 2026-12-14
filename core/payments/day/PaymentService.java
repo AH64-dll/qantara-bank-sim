@@ -545,6 +545,21 @@ public final class PaymentService {
                             "BRANCH", unit.branchId(), unit.branchId(), unit.book(), null);
                 },
                 tx -> {
+                    // Count the balance only while the requested date is open.
+                    // A cached retry returns before this gate, even after rollover.
+                    try (var period = tx.prepareStatement("""
+                            SELECT 1 FROM ledger.period
+                            WHERE run=? AND business_date=? AND state='OPEN' FOR SHARE
+                            """)) {
+                        period.setObject(1, ctx.runId());
+                        period.setObject(2, req.businessDate());
+                        try (var rows = period.executeQuery()) {
+                            if (!rows.next()) {
+                                throw new PaymentException(PaymentErrorCode.PERIOD_CLOSED, ctx.correlationId(),
+                                        "businessDate", "Cash count requires the open business date");
+                            }
+                        }
+                    }
                     ScopedPrincipal counter = auth.requireActiveHumanPrincipal(tx, ctx,
                             PaymentAuthorization.ACTION_RECORD_CASH_COUNT,
                             PaymentAuthorization.PURPOSE_BRANCH_CASH,

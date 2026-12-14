@@ -218,15 +218,47 @@ final class PaymentsAcceptanceTest {
         }
 
         // 8. Cash count shortage (445,000 vs 450,000 at B): posts nothing, opens variance case, blocks self-review.
-        CashCountView shortage = env.payments.recordCashCount(
-                PaymentContext.of(env.run, env.tellerB, T0.plusSeconds(70), "count-b-1"),
-                new CashCountRequest(tillB.id(), DAY_1, 1, 445_000L));
+        for (LocalDate wrongDate : List.of(DAY_1.minusDays(1), DAY_1.plusDays(1))) {
+            PaymentException rejected = assertThrows(PaymentException.class, () -> env.payments.recordCashCount(
+                    PaymentContext.of(env.run, env.tellerB, T0.plusSeconds(69), "wrong-" + wrongDate),
+                    new CashCountRequest(tillB.id(), wrongDate, 1, 445_000L)));
+            assertEquals(PaymentErrorCode.PERIOD_CLOSED, rejected.code());
+            assertFalse(env.payments.hasOpenCashVariances(env.run, wrongDate));
+        }
+        CashCountView shortage;
+        try (var stale = ds.getConnection()) {
+            stale.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            stale.setAutoCommit(false);
+            var earlier = PeriodService.getOpenPeriod(stale, env.run).orElseThrow();
+            shortage = env.payments.recordCashCount(
+                    PaymentContext.of(env.run, env.tellerB, T0.plusSeconds(70), "count-b-1"),
+                    new CashCountRequest(tillB.id(), DAY_1, 1, 445_000L));
+            // The earlier snapshot cannot see this count. It must restart instead of rolling.
+            var retry = assertThrows(bank.accounting.AccountingException.class, () ->
+                    PeriodService.rollDate(stale, env.run, earlier.id(), DAY_1.plusDays(1),
+                            T0.plusSeconds(100), env.branchManagerB, UUID.randomUUID()));
+            assertInstanceOf(SQLException.class, retry.getCause());
+            assertEquals("40001", ((SQLException) retry.getCause()).getSQLState());
+            stale.rollback();
+        }
         assertEquals(-5_000L, shortage.variancePiastres());
         assertEquals("VARIANCE_OPEN", shortage.status());
         assertNotNull(shortage.discrepancyCaseId());
         assertTrue(env.payments.hasOpenCashVariances(env.run, DAY_1));
         assertTrue(env.payments.verifyCashUnitBalance(env.run, tillB.id())); // ledger unchanged!
 
+        try (var db = ds.getConnection()) {
+            db.setAutoCommit(false);
+            var open = PeriodService.getOpenPeriod(db, env.run).orElseThrow();
+            var blocked = assertThrows(bank.accounting.AccountingException.class, () ->
+                    PeriodService.rollDate(db, env.run, open.id(), DAY_1.plusDays(1),
+                            T0.plusSeconds(100), env.branchManagerB, UUID.randomUUID()));
+            assertInstanceOf(SQLException.class, blocked.getCause());
+            assertEquals("55000", ((SQLException) blocked.getCause()).getSQLState());
+            assertTrue(blocked.getCause().getMessage().contains("Cash variance requires independent review"));
+            db.rollback();
+            assertEquals(open.id(), PeriodService.getOpenPeriod(db, env.run).orElseThrow().id());
+        }
         PaymentException selfReview = assertThrows(PaymentException.class, () ->
                 env.payments.reviewCashCount(
                         PaymentContext.of(env.run, env.tellerB, T0.plusSeconds(75), "rev-self"),
@@ -238,6 +270,19 @@ final class PaymentsAcceptanceTest {
                 new CashCountReviewRequest(shortage.id(), "escalated"));
         assertEquals("REVIEWED", reviewed.status());
         assertFalse(env.payments.hasOpenCashVariances(env.run, DAY_1));
+        try (var db = ds.getConnection()) {
+            db.setAutoCommit(false);
+            var open = PeriodService.getOpenPeriod(db, env.run).orElseThrow();
+            PeriodService.rollDate(db, env.run, open.id(), DAY_1.plusDays(1),
+                    T0.plusSeconds(100), env.branchManagerB, UUID.randomUUID());
+            db.commit();
+        }
+        assertEquals(shortage.id(), env.payments.recordCashCount(
+                PaymentContext.of(env.run, env.tellerB, T0.plusSeconds(101), "count-b-1"),
+                new CashCountRequest(tillB.id(), DAY_1, 1, 445_000L)).id());
+        assertEquals(PaymentErrorCode.PERIOD_CLOSED, assertThrows(PaymentException.class, () ->
+                env.payments.recordCashCount(PaymentContext.of(env.run, env.tellerB,
+                        T0.plusSeconds(102), "late-count"), new CashCountRequest(tillB.id(), DAY_1, 2, 445_000L))).code());
     }
 
     @Test
