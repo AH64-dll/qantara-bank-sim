@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(pwd)"
+WEB_DIR="$ROOT_DIR/clients/web/day"
+EVIDENCE_ABS="$ROOT_DIR/$EVIDENCE"
+
+for tool in javac java go node npm python3 sha256sum pdftotext curl; do
+    command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite: $tool" >&2; exit 2; }
+done
+
+javac -version
+go version
+node --version
+
+echo "=== D2 Step 0: Verify F4 opening hash & build core + bilingual web app ==="
+F4_VALIDATE_JSON=$(go run ./simulation/generator/cmd/bankgen validate \
+    -manifest contracts/examples/manifest.json \
+    -opening contracts/examples/opening.json)
+F4_OPENING_SHA=$(python3 -c 'import sys,json; print(json.loads(sys.argv[1])["openingSha256"])' "$F4_VALIDATE_JSON")
+echo "F4 openingSha256=$F4_OPENING_SHA"
+
+sha256sum \
+    contracts/examples/manifest.json \
+    contracts/examples/opening.json \
+    acceptance/fixtures/payroll.json \
+    db/integration/044_day_runtime.sql > "$EVIDENCE_ABS/inputs.sha256"
+
+# Build Java core once and capture compiled class digest
+./gradlew -q classes
+CLASSPATH=$(./gradlew -q printRuntimeClasspath)
+find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE_ABS/build.sha256"
+
+# Install locked D2 web dependencies, typecheck, and build production bundle
+pushd "$WEB_DIR" >/dev/null
+npm ci --ignore-scripts --no-audit --no-fund
+npm run typecheck
+npm run build
+if ! node -e 'import("playwright").then(async ({chromium}) => { const p = chromium.executablePath(); const fs = await import("node:fs"); if (!p || !fs.existsSync(p)) { console.error("UNAVAILABLE: Playwright Chromium binary not installed at " + p); process.exit(2); } })'; then
+    popd >/dev/null
+    exit 2
+fi
+popd >/dev/null
+
+# Provision primary isolated PostgreSQL + Keycloak stack and private runtime dir (outside evidence/)
+source deploy/local/test-db
+source deploy/integration/stack.sh
+
+RUNTIME_DIR="$(mktemp -d)"
+RESTORE_WS="test$(python3 -c 'import secrets;print(secrets.token_hex(6))')"
+RESTORE_RUNTIME="$(mktemp -d)"
+cleanup_all() {
+    if [[ -f "$RUNTIME_DIR/server.log" ]]; then
+        tail -n 30 "$RUNTIME_DIR/server.log" >&2 || true
+    fi
+    stop_day_server "$RUNTIME_DIR" TERM || true
+    stop_day_server "$RESTORE_RUNTIME" TERM || true
+    rm -rf -- "$RUNTIME_DIR" "$RESTORE_RUNTIME"
+    if [[ -f ".local/$RESTORE_WS/private.env" ]]; then
+        deploy/local/bank "$RESTORE_WS" destroy "egsim_$RESTORE_WS" || true
+    fi
+    cleanup_db
+}
+trap cleanup_all EXIT
+
+echo "=== D2 Step 1: Provision two isolated synthetic runs in Keycloak & PostgreSQL ==="
+python3 deploy/integration/provision-d2.py \
+    --issuer "$BANK_ISSUER" \
+    --env-file ".local/$BANK_WORKSPACE/private.env" \
+    --run-prefix r1 \
+    --out-file "$RUNTIME_DIR/creds1.json"
+
+python3 deploy/integration/provision-d2.py \
+    --issuer "$BANK_ISSUER" \
+    --env-file ".local/$BANK_WORKSPACE/private.env" \
+    --run-prefix r2 \
+    --out-file "$RUNTIME_DIR/creds2.json"
+
+java -cp "$CLASSPATH" bank.bootstrap.DaySeeder seed "$RUNTIME_DIR/creds1.json" "$EVIDENCE_ABS/run1-manifest.json"
+java -cp "$CLASSPATH" bank.bootstrap.DaySeeder seed "$RUNTIME_DIR/creds2.json" "$EVIDENCE_ABS/run2-manifest.json"
+
+echo "=== D2 Steps 2-6 & Step 8 (pre-restart): Launch DayServer & execute Playwright bilingual journeys ==="
+BANK_HTTP_PORT=0 start_day_server "$RUNTIME_DIR" "$CLASSPATH" "$WEB_DIR/dist" "false"
+
+write_config() {
+    python3 - <<PY
+import json
+cfg = {
+    "origin": "$BANK_ORIGIN",
+    "restoreOrigin": "${RESTORE_ORIGIN:-}",
+    "issuer": "$BANK_ISSUER",
+    "f4OpeningSha256": "$F4_OPENING_SHA",
+    "evidenceDir": "$EVIDENCE_ABS",
+    "keyDir": "$RUNTIME_DIR/keys",
+    "run1": json.load(open("$EVIDENCE_ABS/run1-manifest.json")),
+    "run2": json.load(open("$EVIDENCE_ABS/run2-manifest.json")),
+    "creds1": json.load(open("$RUNTIME_DIR/creds1.json")),
+    "creds2": json.load(open("$RUNTIME_DIR/creds2.json")),
+}
+with open("$RUNTIME_DIR/config.json", "w") as f:
+    json.dump(cfg, f)
+PY
+    chmod 600 "$RUNTIME_DIR/config.json"
+}
+
+write_config
+node acceptance/D2/verify_d2.mjs main "$RUNTIME_DIR/config.json"
+
+echo "=== D2 Step 7a: Capture pre-close backup for uninterrupted restore parity ==="
+bank_stack backup > "$RUNTIME_DIR/pre-close.dump"
+
+echo "=== D2 Step 7b: Restart DayServer with pause-after-roll, commit durable rollDate, then SIGKILL ==="
+stop_day_server "$RUNTIME_DIR" TERM
+BANK_HTTP_PORT=0 start_day_server "$RUNTIME_DIR" "$CLASSPATH" "$WEB_DIR/dist" "true"
+write_config
+node acceptance/D2/verify_d2.mjs initiate-close-paused "$RUNTIME_DIR/config.json"
+
+# Simulate hard crash mid-close (SIGKILL) + full PostgreSQL/Keycloak restart
+stop_day_server "$RUNTIME_DIR" KILL
+
+# Revoke Run 2 signatory live mandate before restart verification (Step 4)
+R2_ID=$(python3 -c 'import json; print(json.load(open("'"$EVIDENCE_ABS/run2-manifest.json"'"))["runId"])')
+R2_MANDATE=$(python3 -c 'import json; print(json.load(open("'"$EVIDENCE_ABS/run2-manifest.json"'"))["signatoryMandateId"])')
+R2_VERIFIER=$(python3 -c 'import json; print(json.load(open("'"$EVIDENCE_ABS/run2-manifest.json"'"))["verifierActorId"])')
+java -cp "$CLASSPATH" bank.bootstrap.DaySeeder revoke-signatory "$R2_ID" "$R2_MANDATE" "$R2_VERIFIER"
+
+bank_stack restart
+
+echo "=== D2 Steps 7c & 8b: Restart DayServer normally, verify resumed seal, Day 2 immutability, revoked replay & Step 8 review ==="
+BANK_HTTP_PORT=0 start_day_server "$RUNTIME_DIR" "$CLASSPATH" "$WEB_DIR/dist" "false"
+write_config
+node acceptance/D2/verify_d2.mjs post-restart "$RUNTIME_DIR/config.json"
+
+echo "=== D2 Step 7d: Restore pre-close backup into fresh workspace and prove uninterrupted vs resumed snapshot parity ==="
+deploy/local/bank "$RESTORE_WS" create
+deploy/local/bank "$RESTORE_WS" restore < "$RUNTIME_DIR/pre-close.dump"
+
+RESTORE_DB_PORT=$(grep '^LOCAL_DB_PORT=' ".local/$RESTORE_WS/private.env" | cut -d= -f2)
+RESTORE_DB_PASS=$(grep '^LOCAL_DB_PASSWORD=' ".local/$RESTORE_WS/private.env" | cut -d= -f2)
+mkdir -p "$RESTORE_RUNTIME/keys"
+cp "$RUNTIME_DIR/keys/close-signer.pkcs8" "$RUNTIME_DIR/keys/close-signer.pub.der" "$RESTORE_RUNTIME/keys/"
+chmod 600 "$RESTORE_RUNTIME/keys/close-signer.pkcs8"
+
+(
+    export BANK_DB_URL="jdbc:postgresql://127.0.0.1:$RESTORE_DB_PORT/bank"
+    export BANK_DB_USER="bank_owner"
+    export BANK_DB_PASSWORD="$RESTORE_DB_PASS"
+    export BANK_HTTP_PORT=0
+    start_day_server "$RESTORE_RUNTIME" "$CLASSPATH" "$WEB_DIR/dist" "false"
+    echo "$BANK_ORIGIN" > "$RESTORE_RUNTIME/origin.txt"
+)
+RESTORE_ORIGIN=$(cat "$RESTORE_RUNTIME/origin.txt")
+write_config
+node acceptance/D2/verify_d2.mjs restore-compare "$RUNTIME_DIR/config.json"
+
+# Verify compiled classes unchanged across all phases & hash evidence artifacts
+find build/classes/java/main -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum > "$EVIDENCE_ABS/build-after.sha256"
+diff -u "$EVIDENCE_ABS/build.sha256" "$EVIDENCE_ABS/build-after.sha256"
+(
+    cd "$EVIDENCE_ABS"
+    find screenshots print -type f | sort | xargs sha256sum > artifacts.sha256
+)
+test -s "$EVIDENCE_ABS/report.json"
+echo "D2 integrated bank day acceptance passed. Evidence under $EVIDENCE"

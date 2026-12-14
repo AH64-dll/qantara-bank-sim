@@ -31,3 +31,9 @@ tasks.register<JavaExec>("contractSample") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("bank.samples.Decode")
 }
+tasks.register("printRuntimeClasspath") {
+    dependsOn(tasks.named("classes"))
+    doLast {
+        println(sourceSets.main.get().runtimeClasspath.asPath)
+    }
+}
