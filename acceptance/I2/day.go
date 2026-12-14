@@ -5,6 +5,7 @@ package main
 import (
 	worker "bank/simulation/runtime"
 	"bank/simulation/runtime/day"
+	pb "bank/simulation/worker/v1"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,10 @@ func read(path string) []byte { b, err := os.ReadFile(path); check(err); return 
 func main() {
 	dir := os.Args[1]
 	mode := os.Args[2]
+	if mode == "control" {
+		controller(dir, os.Args[3:])
+		return
+	}
 	file := func(name string) string { return filepath.Join(dir, name) }
 	var seed day.Seed
 	var users map[string]day.Login
@@ -35,12 +40,21 @@ func main() {
 	defer cancel()
 	api, err := day.Connect(ctx, os.Getenv("BANK_ORIGIN"), os.Getenv("BANK_ISSUER"), seed, users, manifest, opening, read(file("keys/close-signer.pub.der")))
 	check(err)
+	addr, stop := serveControl(w, dir)
+	defer stop()
+	call := func(op, id string, v uint64) *pb.RunStatus { return remote(ctx, dir, addr, seed.RunID, op, id, v) }
 	if mode == "prepare" {
-		_, err = w.Control("StartRun", "start", 0)
-		check(err)
+		call("StartRun", "start", 0)
+		call("CheckDenials", "probe", 0)
+		call("ForeignCertificate", "probe", 0)
+		call("MissingCertificate", "probe", 0)
 	} else if mode == "recover" {
-		s, r := w.Status()
-		if s.State != "DRAINING" || s.CommittedOrdinal != 4 || len(r.OpenObligations) != 1 {
+		_, r := w.Status()
+		s := call("GetRunStatus", "status", 0)
+		if replay := call("StartRun", "start", 0); replay.State.String() != "RUNNING" || replay.Version != 1 {
+			panic("start replay changed")
+		}
+		if s.State.String() != "DRAINING" || s.CommittedOrdinal != 4 || len(r.OpenObligations) != 1 {
 			panic("lost outstanding payroll")
 		}
 	} else {
@@ -60,8 +74,7 @@ func main() {
 		cmd, err := w.Next()
 		check(err)
 		if cmd.Step == "approve" && mode == "prepare" {
-			_, err = w.Control("PauseRun", "pause", status.Version)
-			check(err)
+			call("PauseRun", "pause", status.Version)
 		}
 		result, err := api.Dispatch(ctx, cmd, prev)
 		if err != nil {
@@ -78,8 +91,7 @@ func main() {
 			if s.State != "PAUSED" || s.CommittedOrdinal != 5 || s.CheckpointRef == "" {
 				panic("pause did not drain")
 			}
-			_, err = w.Control("ResumeRun", "resume", s.Version)
-			check(err)
+			call("ResumeRun", "resume", s.Version)
 		}
 	}
 }

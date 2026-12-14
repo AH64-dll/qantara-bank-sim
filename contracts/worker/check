@@ -94,6 +94,8 @@ for expected in \
     [[ -f "$expected" ]] || { echo "Missing generated binding: $expected" >&2; exit 1; }
 done
 
+diff -r "$BUILD_DIR/go/simulation/worker/v1" "$REPO_ROOT/simulation/worker/v1"
+
 # 4. Compile Java generated bindings + proof harness on JDK 21
 mapfile -t JAVA_SOURCES < <(find "$BUILD_DIR/java" -name '*.java' | sort)
 javac --release 21 -encoding UTF-8 -cp "$CP" -d "$BUILD_DIR/classes" \

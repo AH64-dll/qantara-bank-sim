@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$1"
+run=$(python3 -c 'import json,uuid; print(uuid.UUID(json.load(open("seed.json"))["runId"]))')
+openssl req -new -x509 -newkey ed25519 -nodes -days 1 -subj /CN=simulation-ca -keyout ca.key -out ca.crt
+for role in worker controller foreign; do
+ openssl req -new -newkey ed25519 -nodes -subj "/CN=$role" -keyout "$role.key" -out "$role.csr"
+ if [[ $role == worker ]]; then
+   printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > extension
+ else
+   scope=$run
+   if [[ $role == foreign ]]; then scope=other-run; fi
+   printf 'subjectAltName=URI:spiffe://bank.sim/controller/%s\nextendedKeyUsage=clientAuth\n' "$scope" > extension
+ fi
+ openssl x509 -req -in "$role.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile extension -out "$role.crt"
+done
+rm ca.key
