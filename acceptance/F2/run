@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=deploy/local/test-db
 source deploy/local/test-db
 echo "EG02 EG06 · Accounting · ORG-1 · EGP-1 · reviewer Finance"
-sha256sum acceptance/fixtures/{payroll,chart}.json
+sha256sum acceptance/fixtures/{payroll,chart}.json db/ledger/*.sql db/accounts/positions/*.sql
 
 recovery_state=$(mktemp)
 cleanup_f2() {
@@ -17,7 +17,7 @@ trap cleanup_f2 EXIT
 echo "Phase 1: F2 accounting acceptance suite against fresh migrated PostgreSQL ($BANK_WORKSPACE)"
 BANK_RECOVERY_PHASE=prepare BANK_RECOVERY_STATE="$recovery_state" \
     ./gradlew test --tests 'bank.accounting.*' --rerun-tasks
-python3 acceptance/junit_evidence.py before bank.accounting.PairIntegrityTest bank.accounting.EffectIntegrityTest bank.accounting.CloseIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest
+python3 acceptance/junit_evidence.py before bank.accounting.ChartAndSchemaAcceptanceTest bank.accounting.CloseIntegrityTest bank.accounting.ConcurrencyHoldsAndCloseAcceptanceTest bank.accounting.EffectIntegrityTest bank.accounting.PairIntegrityTest bank.accounting.PayrollAndRebuildAcceptanceTest bank.accounting.RestartRecoveryAcceptanceTest
 
 echo "Phase 2: Restarting local database stack and verifying post-restart idempotent effect replay"
 bank_stack restart
