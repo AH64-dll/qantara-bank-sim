@@ -1,0 +1,7 @@
+{
+  "$schema": "https://schemas.tauri.app/config/2/capability.json",
+  "identifier": "default",
+  "description": "Default restricted loopback capabilities for Qantara Desktop Workstation (EG01)",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

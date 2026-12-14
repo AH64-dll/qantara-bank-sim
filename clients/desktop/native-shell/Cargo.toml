@@ -1,0 +1,10 @@
+[package]
+name = "qantara-desktop-shell"
+version = "1.0.0"
+edition = "2021"
+license = "LicenseRef-Simulation-Internal"
+publish = false
+
+[[bin]]
+name = "qantara-desktop"
+path = "src/main.rs"

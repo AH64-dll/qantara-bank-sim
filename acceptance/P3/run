@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(pwd)"
+
+for tool in node npm python3 cargo rustc pdftotext sha256sum; do
+  command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite $tool" >&2; exit 2; }
+done
+
+for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview; do
+  [[ -f "$ROOT_DIR/$pkg/package.json" && -f "$ROOT_DIR/$pkg/package-lock.json" ]] || {
+    echo "UNAVAILABLE: Missing package.json or package-lock.json in $pkg" >&2
+    exit 2
+  }
+done
+
+sha256sum \
+  clients/web/apps/package.json \
+  clients/web/apps/package-lock.json \
+  clients/desktop/package.json \
+  clients/desktop/package-lock.json \
+  clients/desktop/native-shell/Cargo.toml \
+  clients/kiosk/package.json \
+  clients/kiosk/package-lock.json \
+  clients/mobile/pubspec.yaml \
+  clients/mobile/web-preview/package.json \
+  clients/mobile/web-preview/package-lock.json > "$EVIDENCE/p3-digests.sha256"
+
+# 1. Independent static/security/parity audit
+python3 acceptance/P3/check_p3_channels.py
+
+# 2. Locked offline install, strict typecheck, unit tests, and production builds for all 4 client bundles
+for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview; do
+  pushd "$ROOT_DIR/$pkg" >/dev/null
+  npm ci --ignore-scripts --no-audit --no-fund --offline
+  npm run typecheck
+  if [[ "$pkg" == "clients/web/apps" ]]; then
+    npm run test:unit 2>&1 | tee "$ROOT_DIR/$EVIDENCE/web-apps-unit.log"
+  fi
+  npm run build
+  popd >/dev/null
+done
+
+# 3. Verify Playwright Chromium browser binary availability (distinguish unprovisioned env from pass)
+if ! (cd "$ROOT_DIR/clients/web/apps" && node -e 'import("playwright").then(async ({chromium}) => { const p = chromium.executablePath(); const fs = await import("node:fs"); if (!p || !fs.existsSync(p)) { console.error("UNAVAILABLE: Playwright Chromium missing at " + p); process.exit(2); } })'); then
+  exit 2
+fi
+
+# 4. Build, unit test, and package the Rust loopback desktop shell + verify --self-check
+"$ROOT_DIR/clients/desktop/package-desktop.sh" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/desktop-shell-build.log"
+
+# 5. Execute cross-channel Playwright + desktop binary + PDF + WCAG + EG07 acceptance verification
+EVIDENCE_DIR="$ROOT_DIR/$EVIDENCE" node "$ROOT_DIR/acceptance/P3/verify_p3.mjs" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/p3-e2e.log"
+
+echo "P3_VERIFICATION_COMPLETE (note: tauri-webkit2gtk-linux, flutter-android, flutter-ios reported UNPROVISIONED_ON_HOST in PACKAGING_STATUS.md & p3-report.json)"
