@@ -113,6 +113,7 @@ func decode(test vector) any {
 }
 
 func main() {
+	checkSnapshot()
 	data, err := os.ReadFile("build/vectors.json")
 	if err != nil {
 		panic(err)

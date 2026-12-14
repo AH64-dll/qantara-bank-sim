@@ -72,6 +72,7 @@ public final class Decode {
     }
 
     public static void main(String[] args) throws IOException {
+        SnapshotProof.check(JSON);
         var results = JSON.createArrayNode();
         for (var test : JSON.readTree(Path.of("build/vectors.json").toFile())) {
             var data = test.required("data");

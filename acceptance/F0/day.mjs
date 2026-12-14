@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
@@ -108,3 +108,6 @@ for (const [name, sample] of Object.entries(samples)) {
   }
 }
 console.log(`Bank day v1.1 passed: unchanged v1.0, 10 operations, ${extra.size} examples, ${rejected} invalid inputs, signature tamper checks`);
+// The private key remains in this process. Other runtimes receive the public proof only.
+writeFileSync("build/signed-close.json", JSON.stringify(samples.CloseSnapshot));
+writeFileSync("build/close-public.der", publicKey.export({format:"der",type:"spki"}));

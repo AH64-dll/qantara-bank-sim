@@ -5,6 +5,9 @@ import os
 import pathlib
 import sys
 import urllib.request
+import urllib.error
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 WORKER_DIR = pathlib.Path(__file__).resolve().parent
 LOCK_PATH = WORKER_DIR / "maven.lock.json"
@@ -54,14 +57,29 @@ def ensure_artifact(base_url: str, item: dict) -> pathlib.Path:
     return dest
 
 
+def fetch_with_retry(base_url, item):
+    for attempt in range(3):
+        try:
+            return ensure_artifact(base_url, item)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 2:
+                raise
+        time.sleep(2 ** attempt)
+
+
 def main() -> None:
     lock = json.loads(LOCK_PATH.read_text())
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    jars = []
-    for item in lock["artifacts"]:
-        path = ensure_artifact(lock["repository"], item)
-        if path.suffix == ".jar":
-            jars.append(str(path))
+    artifacts = lock["artifacts"]
+    if len({item["name"] for item in artifacts}) != len(artifacts):
+        raise SystemExit("Duplicate artifact name in lock file")
+    # map preserves lock order even when the downloads finish out of order.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = pool.map(lambda item: fetch_with_retry(lock["repository"], item), artifacts)
+        jars = [str(path) for path in paths if path.suffix == ".jar"]
     if "--classpath" in sys.argv[1:]:
         print(":".join(jars))
 
