@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+umask 077
+export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
+export PATH="$JAVA_HOME/bin:$PATH"
+export EVIDENCE=${EVIDENCE:-"evidence/I2/$(date -u +%Y%m%dT%H%M%SZ)-$$"}
+mkdir -p "$EVIDENCE"
+echo "I2 simulated bank day · ORG-1 · EG05 EG06 EG07 · $(git rev-parse HEAD 2>/dev/null || echo "${BANK_SOURCE_REVISION:-unknown}")"
+./gradlew -q classes
+cp_java=$(./gradlew -q printRuntimeClasspath)
+source deploy/local/test-db
+source deploy/integration/stack.sh
+scratch=$(mktemp -d)
+cleanup_day() {
+ stop_day_server "$scratch" TERM || true
+ rm -rf -- "$scratch"
+ cleanup_db
+}
+trap cleanup_day EXIT
+go build -trimpath -o "$scratch/worker" ./acceptance/I2
+python3 deploy/integration/provision-d2.py --issuer "$BANK_ISSUER" --env-file ".local/$BANK_WORKSPACE/private.env" --run-prefix i2 --out-file "$scratch/users.json"
+java -cp "$cp_java" bank.bootstrap.DaySeeder seed "$scratch/users.json" "$scratch/seed.json"
+start_day_server "$scratch" "$cp_java" "" false
+exit_code=0
+"$scratch/worker" "$scratch" prepare >"$scratch/lost.json" || exit_code=$?
+[[ $exit_code == 75 ]] || { echo "Expected interrupted approval, got $exit_code" >&2; exit 1; }
+bank_stack sql -c "SELECT id FROM ledger.journal ORDER BY id" > "$scratch/before"
+[[ $(wc -l < "$scratch/before") == 3 ]]
+stop_day_server "$scratch" TERM
+bank_stack restart
+export BANK_HTTP_PORT=0
+start_day_server "$scratch" "$cp_java" "" false
+"$scratch/worker" "$scratch" recover >"$scratch/status.json"
+bank_stack sql < acceptance/I2/day.sql > "$scratch/ledger.json"
+python3 acceptance/I2/report_day.py "$scratch" "$EVIDENCE/report.json"
+python3 acceptance/I2/check_day.py "$EVIDENCE/report.json" acceptance/fixtures/payroll.json
