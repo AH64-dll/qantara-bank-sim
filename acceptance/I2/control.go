@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,14 +44,25 @@ func serveControl(w *worker.Worker, dir string) (string, func()) {
 
 // A separate controller process receives the endpoint and its own identity.
 func remote(ctx context.Context, dir, addr, run, method, id string, version uint64) *pb.RunStatus {
-	exe, err := os.Executable()
-	check(err)
-	cmd := exec.CommandContext(ctx, exe, dir, "control", addr, run, method, id, strconv.FormatUint(version, 10))
+	ops := map[string]string{"StartRun": "start", "PauseRun": "pause", "ResumeRun": "resume", "GetRunStatus": "status"}
+	op, regular := ops[method]
+	var cmd *exec.Cmd
+	if regular {
+		cmd = exec.CommandContext(ctx, filepath.Join(dir, "bankctl"), "-endpoint", addr, "-run", run, "-id", id, "-version", strconv.FormatUint(version, 10), "-ca", filepath.Join(dir, "ca.crt"), "-cert", filepath.Join(dir, "controller.crt"), "-key", filepath.Join(dir, "controller.key"), op)
+	} else {
+		exe, err := os.Executable()
+		check(err)
+		cmd = exec.CommandContext(ctx, exe, dir, "control", addr, run, method, id, strconv.FormatUint(version, 10))
+	}
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()
 	check(err)
 	var result pb.RunStatus
-	check(json.Unmarshal(raw, &result))
+	if regular {
+		check(protojson.Unmarshal(raw, &result))
+	} else {
+		check(json.Unmarshal(raw, &result))
+	}
 	return &result
 }
 func controller(dir string, args []string) {
@@ -74,14 +86,6 @@ func controller(dir string, args []string) {
 	req := &pb.RunCommand{RunId: run, CommandId: id, ExpectedRunVersion: version}
 	var result *pb.RunStatus
 	switch method {
-	case "StartRun":
-		result, err = client.StartRun(ctx, req)
-	case "PauseRun":
-		result, err = client.PauseRun(ctx, req)
-	case "ResumeRun":
-		result, err = client.ResumeRun(ctx, req)
-	case "GetRunStatus":
-		result, err = client.GetRunStatus(ctx, req)
 	case "ForeignCertificate", "MissingCertificate":
 		_, err = client.GetRunStatus(ctx, req)
 		want := codes.PermissionDenied

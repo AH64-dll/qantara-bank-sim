@@ -19,6 +19,7 @@ cleanup_day() {
 }
 trap cleanup_day EXIT
 go build -trimpath -o "$scratch/worker" ./acceptance/I2
+go build -trimpath -o "$scratch/bankctl" ./simulation/runtime/cmd/bankctl
 python3 deploy/integration/provision-d2.py --issuer "$BANK_ISSUER" --env-file ".local/$BANK_WORKSPACE/private.env" --run-prefix i2 --out-file "$scratch/users.json"
 java -cp "$cp_java" bank.bootstrap.DaySeeder seed "$scratch/users.json" "$scratch/seed.json"
 acceptance/I2/control-identity "$scratch"
