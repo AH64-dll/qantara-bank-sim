@@ -14,7 +14,12 @@
     "noEmit": true,
     "paths": {
       "@shared/*": ["../shared/src/*"],
-      "@contracts": ["../../contracts/generated/ts/index.ts"]
+      "@contracts": ["../../contracts/generated/ts/index.ts"],
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"],
+      "react/jsx-dev-runtime": ["./node_modules/@types/react/jsx-dev-runtime.d.ts"],
+      "react-dom": ["./node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"]
     }
   },
   "include": ["src", "../../contracts/generated/ts/index.ts"]

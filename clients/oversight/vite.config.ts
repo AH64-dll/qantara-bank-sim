@@ -10,7 +10,9 @@ export default defineConfig({
   resolve: {
     alias: {
       "@shared": path.resolve(rootDir, "clients/shared/src"),
-      "@contracts": path.resolve(rootDir, "contracts/generated/ts/index.ts")
+      "@contracts": path.resolve(rootDir, "contracts/generated/ts/index.ts"),
+      "react": path.resolve(__dirname, "node_modules/react"),
+      "react-dom": path.resolve(__dirname, "node_modules/react-dom")
     }
   },
   server: {
