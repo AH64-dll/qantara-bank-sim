@@ -3,7 +3,25 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  gradle-warmup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+      - run: ./gradlew --no-daemon testClasses
+
   security:
+    needs: gradle-warmup
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -12,6 +30,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          fail-on-cache-miss: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -22,6 +47,7 @@ jobs:
       - run: ./gradlew test --tests 'bank.bootstrap.SecurityHardeningTest' --rerun-tasks
 
   acceptance:
+    needs: gradle-warmup
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +60,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          fail-on-cache-miss: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

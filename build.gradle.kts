@@ -2,7 +2,10 @@ plugins { java }
 group = "bank"
 version = "0.1.0"
 
-repositories { mavenCentral() }
+repositories {
+    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
+    mavenCentral()
+}
 
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }
 sourceSets {
