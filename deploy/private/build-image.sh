@@ -71,6 +71,8 @@ for spec in "${CLIENT_DIRS[@]}"; do
 done
 cp -a "$ROOT_DIR/observability/dashboard/." "$STAGE/static/observability/"
 cp "$ROOT_DIR/deploy/config/profile.schema.json" "$STAGE/config/"
+chmod 0755 "$STAGE"
+chmod -R a+rX "$STAGE"
 
 BASE_IMAGE="quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007"
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then

@@ -58,16 +58,22 @@ def ensure_artifact(base_url: str, item: dict) -> pathlib.Path:
 
 
 def fetch_with_retry(base_url, item):
-    for attempt in range(3):
-        try:
-            return ensure_artifact(base_url, item)
-        except urllib.error.HTTPError as exc:
-            if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
-                raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 2:
-                raise
+    mirrors = [base_url]
+    if "repo1.maven.org/maven2" in base_url:
+        mirrors = ["https://maven-central.storage-download.googleapis.com/maven2", base_url]
+    last_exc = None
+    for attempt in range(4):
+        for repo in mirrors:
+            try:
+                return ensure_artifact(repo, item)
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code not in (404, 408, 429, 500, 502, 503, 504):
+                    raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                last_exc = exc
         time.sleep(2 ** attempt)
+    raise last_exc
 
 
 def main() -> None:

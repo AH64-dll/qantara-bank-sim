@@ -17,8 +17,10 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+            contracts/worker/.local/maven
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'contracts/worker/maven.lock.json') }}
       - run: ./gradlew --no-daemon testClasses
+      - run: python3 contracts/worker/fetch_maven.py
 
   security:
     needs: gradle-warmup
@@ -35,7 +37,8 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+            contracts/worker/.local/maven
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'contracts/worker/maven.lock.json') }}
           fail-on-cache-miss: false
       - uses: actions/setup-go@v5
         with:
@@ -65,7 +68,8 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+            contracts/worker/.local/maven
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('gradle.lockfile', 'build.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'contracts/worker/maven.lock.json') }}
           fail-on-cache-miss: false
       - uses: actions/setup-go@v5
         with:

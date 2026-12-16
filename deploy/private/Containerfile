@@ -1,12 +1,12 @@
 ARG BASE_IMAGE=quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007
 FROM ${BASE_IMAGE}
 
+WORKDIR /app
+
 COPY --chown=1000:0 bin /app/bin
 COPY --chown=1000:0 libs /app/libs
 COPY --chown=1000:0 static /app/static
 COPY --chown=1000:0 config /app/config
-
-WORKDIR /app
 
 ENV BANK_CONTAINER_MODE=true \
     BANK_BIND_HOST=0.0.0.0 \
