@@ -1,5 +1,5 @@
 import catalog from "./catalog.json" with { type: "json" };
-import type { Locale } from "../../shared/src/money.js";
+import { formatPiastres, type Locale } from "../../shared/src/money.js";
 
 export type OversightKey = keyof typeof catalog.locales.en;
 
@@ -20,11 +20,6 @@ export function tOversight(locale: Locale, key: OversightKey): string {
 }
 
 export function formatPiastresEgp(raw: string | undefined | null, locale: Locale): string {
-  const val = BigInt((raw ?? "0").replace(/[^0-9-]/g, "") || "0");
-  const neg = val < 0n;
-  const abs = neg ? -val : val;
-  const whole = abs / 100n;
-  const frac = (abs % 100n).toString().padStart(2, "0");
-  const formatted = `${neg ? "-" : ""}${whole.toLocaleString("en-US")}.${frac} ${locale === "ar" ? "ج.م" : "EGP"}`;
-  return formatted;
+  const cleaned = (raw ?? "0").replace(/[^0-9-]/g, "") || "0";
+  return formatPiastres(cleaned, locale);
 }

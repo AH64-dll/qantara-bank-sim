@@ -306,6 +306,15 @@ async function verifyPublicWebsite(browser, evidenceMap) {
       await page.getByTestId("w02-applicant-input").fill(locale === "ar" ? "ليلى حسن" : "Layla Hassan");
       await clickAndAwaitJson(page, page.getByTestId("w02-save-draft-btn"), "/api/v1/p3/applications", 200);
       await page.getByTestId("w02-status-box").waitFor();
+      if (locale === "en") {
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes("/api/v1/p3/state") && r.status() === 200),
+          page.reload({ waitUntil: "networkidle" })
+        ]);
+        await page.getByTestId("w02-status-box").waitFor();
+        const persistedDraft = (await page.getByTestId("w02-status-box").textContent()) ?? "";
+        assert.ok(persistedDraft.includes("APP-W02-001"), `Expected persisted application draft APP-W02-001 in PostgreSQL, got: ${persistedDraft}`);
+      }
       const desktopAudit = await auditDom(page, `${appName}-${locale}-desktop`, locale);
 
       await page.setViewportSize({ width: 390, height: 844 });
@@ -337,13 +346,38 @@ async function verifyPersonalBanking(browser, evidenceMap) {
       const res = await fetch("/api/v1/p3/state", { credentials: "include" });
       if (!res.ok) return { ok: false, status: res.status };
       const st = await res.json();
+      const forbiddenPaths = [
+        "/api/v1/institutional/compliance/reports",
+        "/api/v1/institutional/risk/escalations",
+        "/api/v1/institutional/snapshots",
+        "/api/v1/simulation/compare"
+      ];
+      const probeStatuses = {};
+      for (const p of forbiddenPaths) {
+        const r = await fetch(p, { credentials: "include" });
+        probeStatuses[p] = r.status;
+      }
       return {
         ok: true,
         hasConv: Boolean(st?.positions?.["acct-emp-01"]),
-        hasIsl: Boolean(st?.positions?.["acct-emp-isl-01"])
+        hasIsl: Boolean(st?.positions?.["acct-emp-isl-01"]),
+        payrollBatchesLen: Array.isArray(st?.payrollBatches) ? st.payrollBatches.length : -1,
+        employeesLen: Array.isArray(st?.employees) ? st.employees.length : -1,
+        tillsKeys: st?.tills ? Object.keys(st.tills).length : -1,
+        grossDebits: st?.closeSnapshot?.grossDebitsPiastres,
+        signedDigest: st?.closeSnapshot?.signedDigest,
+        probeStatuses
       };
     });
     assert.ok(dualBookCheck.ok && dualBookCheck.hasConv && dualBookCheck.hasIsl, `Expected CONV & ISL positions: ${JSON.stringify(dualBookCheck)}`);
+    assert.equal(dualBookCheck.payrollBatchesLen, 0, `Customer state must redact payrollBatches: ${JSON.stringify(dualBookCheck)}`);
+    assert.equal(dualBookCheck.employeesLen, 0, `Customer state must redact employees: ${JSON.stringify(dualBookCheck)}`);
+    assert.equal(dualBookCheck.tillsKeys, 0, `Customer state must redact tills: ${JSON.stringify(dualBookCheck)}`);
+    assert.equal(String(dualBookCheck.grossDebits), "0", `Customer closeSnapshot grossDebitsPiastres must be 0: ${JSON.stringify(dualBookCheck)}`);
+    assert.equal(dualBookCheck.signedDigest, "REDACTED", `Customer closeSnapshot signedDigest must be REDACTED: ${JSON.stringify(dualBookCheck)}`);
+    for (const [p, stCode] of Object.entries(dualBookCheck.probeStatuses)) {
+      assert.equal(stCode, 403, `Customer hh01/emp-01 must receive HTTP 403 on ${p}, got ${stCode}`);
+    }
 
     await page.getByTestId("r03-amount-input").fill("150.00");
     await Promise.all([
@@ -356,29 +390,40 @@ async function verifyPersonalBanking(browser, evidenceMap) {
 
     await exportPdf(page, "personal-en.pdf", "en", [postingRef]);
     const enAudit = await auditDom(page, `${appName}-en`, "en");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=en`, { waitUntil: "networkidle" });
+    await page.getByTestId("mobile-preview-app").waitFor();
+    await page.getByTestId("personal-banking-app").waitFor();
+    const mobileEnAudit = await auditDom(page, `${appName}-mobile-en`, "en");
     writeLocaleArtifact(evidenceMap, appName, "en", {
       url: `${BANK_BASE_URL}/web/?app=personal&lang=en`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=en`,
       convVisible: true,
       islVisible: true,
+      secrecyVerified: true,
       postingRef,
-      enAudit
+      enAudit,
+      mobileEnAudit
     });
 
-    // Switch to Arabic RTL on live Personal Banking + check /mobile/ preview viewport (390x844)
-    await page.getByTestId("locale-toggle").click();
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=ar`, { waitUntil: "networkidle" });
+    await page.getByTestId("mobile-preview-app").waitFor();
+    await page.getByTestId("personal-banking-app").waitFor();
+    const mobileArAudit = await auditDom(page, `${appName}-mobile-ar`, "ar");
+
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto(`${BANK_BASE_URL}/web/?app=personal&lang=ar`, { waitUntil: "networkidle" });
+    await page.getByTestId("personal-banking-app").waitFor();
     await page.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
     await exportPdf(page, "personal-ar.pdf", "ar", [postingRef]);
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${BANK_BASE_URL}/mobile/?lang=ar`, { waitUntil: "networkidle" });
-    await page.getByTestId("mobile-preview-app").waitFor();
-    const mobileArAudit = await auditDom(page, `${appName}-mobile-ar`, "ar", { noNav: true });
-
     assertCleanConsole(unexpectedConsoleErrors, appName);
     writeLocaleArtifact(evidenceMap, appName, "ar", {
       url: `${BANK_BASE_URL}/web/?app=personal&lang=ar`,
-      mobileUrl: `${BANK_BASE_URL}/mobile/?lang=ar`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=ar`,
+      secrecyVerified: true,
       postingRef,
       arAudit,
       mobileArAudit
@@ -407,11 +452,6 @@ async function verifyCorporateBanking(browser, evidenceMap) {
     const selfApprErr = (await page.getByTestId("c02-error-alert").textContent()) ?? "";
     assert.ok(/SELF_APPROVAL|403|approve your own/i.test(selfApprErr), `Expected self-approval denial, got ${selfApprErr}`);
     const enAudit = await auditDom(page, `${appName}-en`, "en");
-    writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${BANK_BASE_URL}/web/?app=corporate&lang=en`,
-      selfApprovalDenied: selfApprErr,
-      enAudit
-    });
 
     // Switch locale to Arabic and approve via corp-sign (dual control)
     await page.getByTestId("locale-toggle").click();
@@ -426,11 +466,45 @@ async function verifyCorporateBanking(browser, evidenceMap) {
     const settledPostRef = (await page.getByTestId("c02-receipt-posting-ref").textContent())?.trim() ?? "";
     assert.ok(settledPostRef.length > 0, "Expected settled payroll posting ref");
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
+
+    // Verify Corporate banking mobile viewport (390x844) in en and ar as signed-in corp-sign
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=en`, { waitUntil: "networkidle" });
+    await page.getByTestId("mobile-preview-app").waitFor();
+    await page.getByTestId("corporate-banking-app").waitFor();
+    const corpMobileCheck = await page.evaluate(async () => {
+      const res = await fetch("/api/v1/p3/state", { credentials: "include" });
+      if (!res.ok) return { ok: false, status: res.status };
+      const st = await res.json();
+      const batches = Array.isArray(st?.payrollBatches) ? st.payrollBatches : [];
+      return {
+        ok: true,
+        hasCorpAccount: Boolean(st?.positions?.["acct-corp-01"]),
+        hasSettledBatch: batches.some((b) => String(b.status || "").toUpperCase() === "POSTED" || String(b.status || "").toUpperCase() === "SETTLED")
+      };
+    });
+    assert.ok(corpMobileCheck.ok && corpMobileCheck.hasCorpAccount && corpMobileCheck.hasSettledBatch, `Expected settled batch & corporate account on mobile: ${JSON.stringify(corpMobileCheck)}`);
+    const mobileEnAudit = await auditDom(page, `${appName}-mobile-en`, "en");
+
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar`, { waitUntil: "networkidle" });
+    await page.getByTestId("mobile-preview-app").waitFor();
+    await page.getByTestId("corporate-banking-app").waitFor();
+    const mobileArAudit = await auditDom(page, `${appName}-mobile-ar`, "ar");
+
     assertCleanConsole(unexpectedConsoleErrors, appName);
+    writeLocaleArtifact(evidenceMap, appName, "en", {
+      url: `${BANK_BASE_URL}/web/?app=corporate&lang=en`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=en`,
+      selfApprovalDenied: selfApprErr,
+      enAudit,
+      mobileEnAudit
+    });
     writeLocaleArtifact(evidenceMap, appName, "ar", {
       url: `${BANK_BASE_URL}/web/?app=corporate&lang=ar`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar`,
       settledPostRef,
-      arAudit
+      arAudit,
+      mobileArAudit
     });
   } finally {
     await ctx.close();
@@ -516,13 +590,6 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
     ]);
 
     const enAudit = await auditDom(page, `${appName}-en`, "en");
-    writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${BANK_BASE_URL}/web/?app=employee&lang=en`,
-      empRows,
-      amlDenial,
-      suppressionBlocked: supOut,
-      enAudit
-    });
 
     await page.getByTestId("locale-toggle").click();
     await page.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
@@ -534,9 +601,40 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
     ]);
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
     assertCleanConsole(unexpectedConsoleErrors, appName);
+
+    // Verify Employee banking on native desktop bundle (?workspace=employee) in en and ar
+    const desktopAudits = {};
+    for (const locale of ["en", "ar"]) {
+      const { ctx: dCtx, page: dPage, unexpectedConsoleErrors: dErrs } = await openCheckedPage(browser, { width: 1440, height: 900 });
+      try {
+        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=employee&lang=${locale}`, { waitUntil: "networkidle" });
+        await signInP3(dPage, dPage.getByTestId("staff-signin-ops"));
+        await dPage.getByTestId("employee-workspace").waitFor();
+        await dPage.getByTestId("e12-finance-card").waitFor();
+        await dPage.locator('[data-testid="e16-directory-card"] tbody tr').first().waitFor();
+        const dEmpRows = await dPage.locator('[data-testid="e16-directory-card"] tbody tr').count();
+        assert.ok(dEmpRows >= 5, `Desktop employee roster rows >= 5 expected, got ${dEmpRows}`);
+        desktopAudits[locale] = await auditDom(dPage, `${appName}-desktop-${locale}`, locale);
+        assertCleanConsole(dErrs, `${appName}-desktop-${locale}`);
+      } finally {
+        await dCtx.close();
+      }
+    }
+
+    writeLocaleArtifact(evidenceMap, appName, "en", {
+      url: `${BANK_BASE_URL}/web/?app=employee&lang=en`,
+      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=en`,
+      empRows,
+      amlDenial,
+      suppressionBlocked: supOut,
+      enAudit,
+      desktopEnAudit: desktopAudits.en
+    });
     writeLocaleArtifact(evidenceMap, appName, "ar", {
       url: `${BANK_BASE_URL}/web/?app=employee&lang=ar`,
-      arAudit
+      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=ar`,
+      arAudit,
+      desktopArAudit: desktopAudits.ar
     });
   } finally {
     await ctx.close();
@@ -550,6 +648,20 @@ async function verifyTellerWorkstation(browser, evidenceMap) {
     await page.goto(`${TELLER_DESKTOP_URL}/?workspace=teller&lang=en`, { waitUntil: "networkidle" });
     await signInP3(page, page.getByTestId("teller-signin-a"));
     await page.getByTestId("teller-workstation").waitFor();
+    const kioskDenial = await page.evaluate(async () => {
+      const res = await fetch("/api/v1/p3/kiosk/withdraw", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `i2-kiosk-deny-${Date.now()}`
+        },
+        body: JSON.stringify({ accountId: "acct-emp-01", amountPiastres: "10000" })
+      });
+      return { status: res.status, text: await res.text() };
+    });
+    assert.equal(kioskDenial.status, 403, `Expected HTTP 403 for teller-a kiosk withdrawal attempt on acct-emp-01, got ${JSON.stringify(kioskDenial)}`);
+    assert.ok(/KIOSK_ROLE_REQUIRED|NOT_ACCOUNT_OWNER/.test(kioskDenial.text), `Unexpected kiosk denial error body: ${kioskDenial.text}`);
 
     await clickAndAwaitJson(page, page.getByTestId("teller-open-shift-btn"), "/api/v1/p3/teller", 200);
     const beforeBal = (await page.getByTestId("teller-till-balance").textContent())?.trim() ?? "";
@@ -617,11 +729,33 @@ async function verifyBranchManagement(browser, evidenceMap) {
       const okMsg = (await page.getByTestId("staff-action-result").textContent()) ?? "";
       const audit = await auditDom(page, `${appName}-${locale}`, locale);
       assertCleanConsole(unexpectedConsoleErrors, `${appName}-${locale}`);
+
+      const { ctx: dCtx, page: dPage, unexpectedConsoleErrors: dErrs } = await openCheckedPage(browser, { width: 1440, height: 900 });
+      let desktopAudit;
+      try {
+        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}`, { waitUntil: "networkidle" });
+        await signInP3(dPage, dPage.getByTestId("staff-signin-mgr-b"));
+        await dPage.getByTestId("branch-workspace").waitFor();
+        await dPage.getByTestId("b01-w1-input").fill("Witness-C");
+        await dPage.getByTestId("b01-w2-input").fill("Witness-D");
+        await clickAndAwaitJson(dPage, dPage.getByTestId("b01-release-btn"), "/api/v1/p3/branch/vault", 200);
+        await dPage.waitForFunction(() => {
+          const el = document.querySelector('[data-testid="staff-action-result"]');
+          return el && /B01 dual-custody release|بالرقابة الثنائية/.test(el.textContent || "");
+        });
+        desktopAudit = await auditDom(dPage, `${appName}-desktop-${locale}`, locale);
+        assertCleanConsole(dErrs, `${appName}-desktop-${locale}`);
+      } finally {
+        await dCtx.close();
+      }
+
       writeLocaleArtifact(evidenceMap, appName, locale, {
         url: `${BANK_BASE_URL}/web/?app=branch&lang=${locale}`,
+        desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}`,
         sameWitnessRejected: sameErr,
         distinctWitnessAccepted: okMsg,
-        audit
+        audit,
+        desktopAudit
       });
     } finally {
       await ctx.close();
@@ -715,9 +849,23 @@ async function verifyExecutiveDashboard(browser, evidenceMap) {
       await page.goto(`${BANK_BASE_URL}/oversight/?app=executive&lang=${locale}`, { waitUntil: "networkidle" });
       await signInOversight(page, page.getByTestId("oversight-signin-ceo"), "/api/v1/institutional/executive/overview");
       await page.getByTestId("x01-executive-view").waitFor();
-      await page.getByTestId("x01-div-CONV").click();
-      await page.getByTestId("x01-div-ISL").click();
-      await page.getByTestId("x01-div-CONSOLIDATED").click();
+
+      const divisionMetrics = {};
+      for (const divName of ["CONV", "ISL", "CONSOLIDATED"]) {
+        await page.getByTestId(`x01-div-${divName}`).click();
+        await page.waitForFunction((d) => document.querySelector(`[data-testid="x01-div-${d}"]`)?.getAttribute("aria-pressed") === "true", divName);
+        const lcrText = (await page.getByTestId("x01-lcr-val").textContent())?.trim() ?? "";
+        const assetsText = (await page.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(0).textContent())?.trim() ?? "";
+        const equityText = (await page.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(2).textContent())?.trim() ?? "";
+        assert.ok(Number(lcrText) > 0, `Expected non-zero x01-lcr-val for ${divName} (${locale}), got ${lcrText}`);
+        assert.ok(assetsText.length > 0 && !/^0(\.00)? EGP$/.test(assetsText) && !/^٠٫٠٠ ج\.م$/.test(assetsText), `Expected non-zero assets for ${divName} (${locale}), got ${assetsText}`);
+        assert.ok(equityText.length > 0 && !/^0(\.00)? EGP$/.test(equityText) && !/^٠٫٠٠ ج\.م$/.test(equityText), `Expected non-zero equity for ${divName} (${locale}), got ${equityText}`);
+        if (locale === "ar") {
+          assert.ok(/[٠-٩]/.test(assetsText) && assetsText.includes("ج.م"), `Expected Arabic-Indic ج.م digits for assets in ${divName}, got ${assetsText}`);
+          assert.ok(/[٠-٩]/.test(equityText) && equityText.includes("ج.م"), `Expected Arabic-Indic ج.م digits for equity in ${divName}, got ${equityText}`);
+        }
+        divisionMetrics[divName] = { lcrBps: Number(lcrText), assetsText, equityText };
+      }
       const overall = (await page.getByTestId("x01-overall-status").textContent())?.trim() ?? "";
 
       // Verify EG03/EG08 read-only enforcement on CEO account
@@ -738,6 +886,7 @@ async function verifyExecutiveDashboard(browser, evidenceMap) {
       writeLocaleArtifact(evidenceMap, appName, locale, {
         url: `${BANK_BASE_URL}/oversight/?app=executive&lang=${locale}`,
         overallStatus: overall,
+        divisionMetrics,
         readOnlyTransferProbeStatus: transferProbeStatus,
         audit
       });
@@ -783,23 +932,56 @@ async function verifyRegulatorySupervision(browser, evidenceMap) {
       clickAndAwaitJson(page, page.locator('[data-testid^="v01-retest-"]').first(), "/retest", 200)
     ]);
 
+    const snapHeaderText = (await page.locator('[data-testid="v01-snapshots-table"] thead').textContent()) ?? "";
+    assert.ok(!snapHeaderText.includes("col."), `Expected resolved catalog header text in V01 table, got: ${snapHeaderText}`);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/statements") && r.status() === 200),
+      page.locator('[data-testid^="v01-inspect-"]').first().click()
+    ]);
+    await page.getByTestId("v01-statements-panel").waitFor();
+    const enStmtText = (await page.getByTestId("v01-statements-panel").textContent()) ?? "";
+    assert.ok(/CONV|ISL|CONSOLIDATED/.test(enStmtText), `Expected V01 statements in panel, got: ${enStmtText}`);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/drilldown") && r.status() === 200),
+      page.locator('[data-testid^="v01-drilldown-btn-"]').first().click()
+    ]);
+    await page.getByTestId("v01-drilldown-panel").waitFor();
+
     await exportPdf(page, "supervision-en.pdf", "en", ["EG05"]);
     const enAudit = await auditDom(page, `${appName}-en`, "en");
     writeLocaleArtifact(evidenceMap, appName, "en", {
       url: `${BANK_BASE_URL}/oversight/?app=supervision&lang=en`,
       publishedSnapshots: snapCount,
+      statementsInspected: true,
+      drilldownVerified: true,
       enAudit
     });
 
     await page.goto(`${BANK_BASE_URL}/oversight/?app=supervision&lang=ar`, { waitUntil: "networkidle" });
     await page.getByTestId("v01-supervision-view").waitFor();
     await page.getByTestId("v01-snapshots-table").waitFor();
+    const arSnapHeaderText = (await page.locator('[data-testid="v01-snapshots-table"] thead').textContent()) ?? "";
+    assert.ok(!arSnapHeaderText.includes("col."), `Expected resolved Arabic catalog header text in V01 table, got: ${arSnapHeaderText}`);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/statements") && r.status() === 200),
+      page.locator('[data-testid^="v01-inspect-"]').first().click()
+    ]);
+    await page.getByTestId("v01-statements-panel").waitFor();
+    const arStmtText = (await page.getByTestId("v01-statements-panel").textContent()) ?? "";
+    assert.ok(/[٠-٩]/.test(arStmtText) && arStmtText.includes("ج.م"), `Expected Arabic-Indic ج.م amounts in V01 statements panel, got: ${arStmtText}`);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/drilldown") && r.status() === 200),
+      page.locator('[data-testid^="v01-drilldown-btn-"]').first().click()
+    ]);
+    await page.getByTestId("v01-drilldown-panel").waitFor();
     await exportPdf(page, "supervision-ar.pdf", "ar", ["EG05"]);
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
     assertCleanConsole(unexpectedConsoleErrors, appName);
     writeLocaleArtifact(evidenceMap, appName, "ar", {
       url: `${BANK_BASE_URL}/oversight/?app=supervision&lang=ar`,
       publishedSnapshots: snapCount,
+      statementsInspected: true,
+      drilldownVerified: true,
       arAudit
     });
   } finally {
@@ -810,18 +992,42 @@ async function verifyRegulatorySupervision(browser, evidenceMap) {
 async function verifySimulationControlCenterAndScenario4(browser, evidenceMap) {
   const appName = "Simulation control center";
   const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
+  const { ctx: ctrlWebCtx, page: ctrlWebPage, unexpectedConsoleErrors: ctrlWebErrs } = await openCheckedPage(browser, { width: 1280, height: 860 });
   const { ctx: execCtx, page: execPage, unexpectedConsoleErrors: execErrs } = await openCheckedPage(browser, { width: 1280, height: 860 });
+  const { ctx: tabletCtx, page: tabletPage, unexpectedConsoleErrors: tabletErrs } = await openCheckedPage(browser, { width: 820, height: 1180 });
   const { ctx: supCtx, page: supPage, unexpectedConsoleErrors: supErrs } = await openCheckedPage(browser, { width: 1280, height: 860 });
   try {
-    // Prepare Executive & Supervision listeners on BANK_BASE_URL
+    // Prepare Executive (web + tablet), Controller Web, & Supervision listeners on BANK_BASE_URL
     await execPage.goto(`${BANK_BASE_URL}/oversight/?app=executive&lang=en`, { waitUntil: "networkidle" });
     await signInOversight(execPage, execPage.getByTestId("oversight-signin-ceo"), "/api/v1/institutional/executive/overview");
     await execPage.getByTestId("x01-executive-view").waitFor();
+
+    await tabletPage.goto(`${BANK_BASE_URL}/oversight/?app=executive&lang=en`, { waitUntil: "networkidle" });
+    await signInOversight(tabletPage, tabletPage.getByTestId("oversight-signin-ceo"), "/api/v1/institutional/executive/overview");
+    await tabletPage.getByTestId("x01-executive-view").waitFor();
+
+    await ctrlWebPage.goto(`${BANK_BASE_URL}/controller/?view=m02&lang=en`, { waitUntil: "networkidle" });
+    await Promise.all([
+      ctrlWebPage.waitForResponse((r) => r.url().includes("/api/v1/auth/login") && r.status() === 200),
+      ctrlWebPage.waitForResponse((r) => r.url().includes("/api/v1/simulation/state") && r.status() === 200),
+      ctrlWebPage.getByTestId("ctrl-signin-btn").click()
+    ]);
+    await ctrlWebPage.getByTestId("m02-panel").waitFor();
 
     await supPage.goto(`${BANK_BASE_URL}/oversight/?app=supervision&lang=en`, { waitUntil: "networkidle" });
     await signInOversight(supPage, supPage.getByTestId("oversight-signin-supervisor"), "/api/v1/institutional/supervision/filings");
     await supPage.getByTestId("v01-supervision-view").waitFor();
     await supPage.getByTestId("v01-snapshots-table").waitFor();
+    const supTransferProbeStatus = await supPage.evaluate(async () => {
+      const res = await fetch("/api/v1/p3/transfers", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": `sup-ro-probe-${Date.now()}` },
+        body: JSON.stringify({ debitAccountId: "acct-emp-01", creditAccountId: "acct-corp-01", amountPiastres: "100" })
+      });
+      return res.status;
+    });
+    assert.equal(supTransferProbeStatus, 403, `Expected 403 for supervisor payment probe, got ${supTransferProbeStatus}`);
     const initialSupSnaps = await supPage.locator('[data-testid="v01-snapshots-table"] tbody tr').count();
 
     // Open Simulation Control Center via native Rust binary (root serves index.html and /controller/assets/*)
@@ -879,14 +1085,101 @@ async function verifySimulationControlCenterAndScenario4(browser, evidenceMap) {
     ]);
     await page.getByTestId("m02-replay-table").waitFor();
 
-    // Cross-Channel Scenario 4 check on Executive (X01) and Regulatory Supervision (V01)
+    // Cross-Channel Scenario 4 check on Controller Web, Executive (Web + Tablet), and Regulatory Supervision (V01)
+    await Promise.all([
+      ctrlWebPage.waitForResponse((r) => r.url().includes("/api/v1/simulation/state") && r.status() === 200),
+      ctrlWebPage.reload({ waitUntil: "networkidle" })
+    ]);
+    await ctrlWebPage.getByTestId("m02-panel").waitFor();
+    await ctrlWebPage.waitForFunction(() => document.querySelector('[data-testid="m02-risk-status"]')?.textContent?.includes("LIQUIDITY_STRESS"));
+    const ctrlWebDate = (await ctrlWebPage.getByTestId("m02-biz-date").textContent()) ?? "";
+    const ctrlWebLcrNum = Number(((await ctrlWebPage.getByTestId("m02-lcr").textContent()) ?? "").trim());
+    const ctrlWebReplayRows = await ctrlWebPage.locator('[data-testid="m02-replay-table"] tbody tr').count();
+    assert.ok(ctrlWebDate.includes("2026-03-31"), `Controller web missing post-shock business date 2026-03-31: ${ctrlWebDate}`);
+    assert.equal(ctrlWebLcrNum, shockLcrNum, `Controller web LCR ${ctrlWebLcrNum} != desktop LCR ${shockLcrNum}`);
+    assert.ok(ctrlWebReplayRows >= 1, `Controller web expected >= 1 replay row in m02-replay-table, got ${ctrlWebReplayRows}`);
+    const ctrlWebApiState = await ctrlWebPage.evaluate(async () => {
+      const res = await fetch("/api/v1/simulation/state", { credentials: "include" });
+      if (!res.ok) return { ok: false, status: res.status };
+      const st = await res.json();
+      return {
+        ok: true,
+        status: res.status,
+        businessDate: st?.businessDate,
+        hasShock: Array.isArray(st?.shocks) && st.shocks.some((s) => s.causalEventId === "SHOCK-I2-SCEN4" && s.shockKind === "DEPOSIT_FLIGHT"),
+        replaysCount: Array.isArray(st?.replays) ? st.replays.length : 0
+      };
+    });
+    assert.ok(
+      ctrlWebApiState.ok && ctrlWebApiState.businessDate === "2026-03-31" && ctrlWebApiState.hasShock && ctrlWebApiState.replaysCount >= 1,
+      `Controller web live /api/v1/simulation/state mismatch: ${JSON.stringify(ctrlWebApiState)}`
+    );
+    const ctrlWebEnAudit = await auditDom(ctrlWebPage, "controller-web-en", "en");
+
+    await ctrlWebPage.goto(`${BANK_BASE_URL}/controller/?view=m02&lang=ar`, { waitUntil: "networkidle" });
+    await ctrlWebPage.getByTestId("m02-panel").waitFor();
+    await ctrlWebPage.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
+    await ctrlWebPage.waitForFunction(() => document.querySelector('[data-testid="m02-risk-status"]')?.textContent?.includes("LIQUIDITY_STRESS"));
+    const ctrlWebArAudit = await auditDom(ctrlWebPage, "controller-web-ar", "ar");
+
     await Promise.all([
       execPage.waitForResponse((r) => r.url().includes("/api/v1/institutional/executive/overview") && r.status() === 200),
       execPage.getByTestId("oversight-refresh-btn").click()
     ]);
     await execPage.waitForFunction(() => document.querySelector('[data-testid="x01-overall-status"]')?.textContent?.includes("LIQUIDITY_STRESS"));
+    const execLcrNum = Number(((await execPage.getByTestId("x01-lcr-val").textContent()) ?? "").trim());
+    assert.ok(Number.isFinite(execLcrNum) && execLcrNum < 10000, `Executive web LCR expected < 10000, got ${execLcrNum}`);
     const execShocksText = (await execPage.getByTestId("x01-shocks-card").textContent()) ?? "";
     assert.ok(execShocksText.includes("SHOCK-I2-SCEN4"), "Executive X01 missing live Scenario 4 DEPOSIT_FLIGHT shock");
+    for (const divName of ["CONV", "ISL", "CONSOLIDATED"]) {
+      await execPage.getByTestId(`x01-div-${divName}`).click();
+      await execPage.waitForFunction((d) => document.querySelector(`[data-testid="x01-div-${d}"]`)?.getAttribute("aria-pressed") === "true", divName);
+      const divLcr = Number(((await execPage.getByTestId("x01-lcr-val").textContent()) ?? "").trim());
+      if (divName === "ISL") {
+        assert.ok(Number.isFinite(divLcr) && divLcr > 0, `Expected positive dual-book isolated ISL LCR on executive web, got ${divLcr}`);
+        const islAssets = (await execPage.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(0).textContent())?.trim() ?? "";
+        const islEquity = (await execPage.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(2).textContent())?.trim() ?? "";
+        assert.ok(islAssets.length > 0 && !/^0(\.00)? EGP$/.test(islAssets) && !/^٠٫٠٠ ج\.م$/.test(islAssets), `Expected non-zero ISL assets on executive web, got ${islAssets}`);
+        assert.ok(islEquity.length > 0 && !/^0(\.00)? EGP$/.test(islEquity) && !/^٠٫٠٠ ج\.م$/.test(islEquity), `Expected non-zero ISL equity on executive web, got ${islEquity}`);
+      } else {
+        assert.ok(Number.isFinite(divLcr) && divLcr > 0 && divLcr < 10000, `Expected post-shock ${divName} LCR < 10000 on executive web, got ${divLcr}`);
+        const divStatus = (await execPage.getByTestId("x01-overall-status").textContent()) ?? "";
+        assert.ok(divStatus.includes("LIQUIDITY_STRESS"), `Expected LIQUIDITY_STRESS for ${divName} on executive web, got ${divStatus}`);
+      }
+    }
+
+    await Promise.all([
+      tabletPage.waitForResponse((r) => r.url().includes("/api/v1/institutional/executive/overview") && r.status() === 200),
+      tabletPage.getByTestId("oversight-refresh-btn").click()
+    ]);
+    await tabletPage.waitForFunction(() => document.querySelector('[data-testid="x01-overall-status"]')?.textContent?.includes("LIQUIDITY_STRESS"));
+    const tabletLcrNum = Number(((await tabletPage.getByTestId("x01-lcr-val").textContent()) ?? "").trim());
+    assert.ok(Number.isFinite(tabletLcrNum) && tabletLcrNum < 10000, `Executive tablet LCR expected < 10000, got ${tabletLcrNum}`);
+    const tabletShocksText = (await tabletPage.getByTestId("x01-shocks-card").textContent()) ?? "";
+    assert.ok(tabletShocksText.includes("SHOCK-I2-SCEN4"), "Executive X01 tablet missing SHOCK-I2-SCEN4");
+    for (const divName of ["CONV", "ISL", "CONSOLIDATED"]) {
+      await tabletPage.getByTestId(`x01-div-${divName}`).click();
+      await tabletPage.waitForFunction((d) => document.querySelector(`[data-testid="x01-div-${d}"]`)?.getAttribute("aria-pressed") === "true", divName);
+      const divLcr = Number(((await tabletPage.getByTestId("x01-lcr-val").textContent()) ?? "").trim());
+      if (divName === "ISL") {
+        assert.ok(Number.isFinite(divLcr) && divLcr > 0, `Expected positive dual-book isolated ISL LCR on executive tablet, got ${divLcr}`);
+        const islAssets = (await tabletPage.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(0).textContent())?.trim() ?? "";
+        const islEquity = (await tabletPage.locator('[data-testid="x01-kpi-grid"] .kpi-tile .kpi-value').nth(2).textContent())?.trim() ?? "";
+        assert.ok(islAssets.length > 0 && !/^0(\.00)? EGP$/.test(islAssets) && !/^٠٫٠٠ ج\.م$/.test(islAssets), `Expected non-zero ISL assets on executive tablet, got ${islAssets}`);
+        assert.ok(islEquity.length > 0 && !/^0(\.00)? EGP$/.test(islEquity) && !/^٠٫٠٠ ج\.م$/.test(islEquity), `Expected non-zero ISL equity on executive tablet, got ${islEquity}`);
+      } else {
+        assert.ok(Number.isFinite(divLcr) && divLcr > 0 && divLcr < 10000, `Expected post-shock ${divName} LCR < 10000 on executive tablet, got ${divLcr}`);
+        const divStatus = (await tabletPage.getByTestId("x01-overall-status").textContent()) ?? "";
+        assert.ok(divStatus.includes("LIQUIDITY_STRESS"), `Expected LIQUIDITY_STRESS for ${divName} on executive tablet, got ${divStatus}`);
+      }
+    }
+    const tabletEnAudit = await auditDom(tabletPage, "x01-tablet-en", "en");
+    await tabletPage.getByTestId("oversight-lang-toggle").click();
+    await tabletPage.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
+    await tabletPage.getByTestId("x01-executive-view").waitFor();
+    const tabletArKpi = (await tabletPage.getByTestId("x01-kpi-grid").textContent()) ?? "";
+    assert.ok(/[٠-٩]/.test(tabletArKpi) && tabletArKpi.includes("ج.م"), `Expected Arabic-Indic ج.م formatting on X01 tablet, got ${tabletArKpi}`);
+    const tabletArAudit = await auditDom(tabletPage, "x01-tablet-ar", "ar");
 
     await Promise.all([
       supPage.waitForResponse((r) => r.url().includes("/api/v1/institutional/supervision/filings") && r.status() === 200),
@@ -894,34 +1187,75 @@ async function verifySimulationControlCenterAndScenario4(browser, evidenceMap) {
     ]);
     await supPage.waitForFunction((prev) => document.querySelectorAll('[data-testid="v01-snapshots-table"] tbody tr').length > prev, initialSupSnaps);
     const afterSupSnaps = await supPage.locator('[data-testid="v01-snapshots-table"] tbody tr').count();
+    await Promise.all([
+      supPage.waitForResponse((r) => r.url().includes("/statements") && r.status() === 200),
+      supPage.locator('[data-testid^="v01-inspect-"]').first().click()
+    ]);
+    await supPage.getByTestId("v01-statements-panel").waitFor();
+    const supPostShockStmts = (await supPage.getByTestId("v01-statements-panel").textContent()) ?? "";
+    assert.ok(supPostShockStmts.includes("CONV") && supPostShockStmts.includes("ISL"), `Expected post-shock CONV & ISL statements on Supervision V01, got ${supPostShockStmts}`);
+
     report.crossChannelScenario4 = {
       causalEventId: "SHOCK-I2-SCEN4",
       controllerLcrBps: shockLcrNum,
+      controllerWebLcrBps: ctrlWebLcrNum,
+      executiveWebLcrBps: execLcrNum,
+      executiveTabletLcrBps: tabletLcrNum,
       executiveStatus: "LIQUIDITY_STRESS",
       supervisionSnapshotsBefore: initialSupSnaps,
-      supervisionSnapshotsAfter: afterSupSnaps
+      supervisionSnapshotsAfter: afterSupSnaps,
+      supervisorTransferProbeStatus: supTransferProbeStatus
     };
+    report.platformMatrix = {
+      "controller-web": { en: ctrlWebEnAudit, ar: ctrlWebArAudit },
+      "x01-tablet": { en: tabletEnAudit, ar: tabletArAudit }
+    };
+
+    const execEnRec = evidenceMap.get("Executive dashboard")?.en;
+    const execArRec = evidenceMap.get("Executive dashboard")?.ar;
+    if (execEnRec && execArRec) {
+      const execEnJson = JSON.parse(fs.readFileSync(path.join(EVIDENCE_DIR, execEnRec.artifact), "utf8"));
+      writeLocaleArtifact(evidenceMap, "Executive dashboard", "en", {
+        ...execEnJson,
+        tabletUrl: `${BANK_BASE_URL}/oversight/?app=executive&lang=en`,
+        scenario4TabletLcrBps: tabletLcrNum,
+        tabletEnAudit
+      });
+      const execArJson = JSON.parse(fs.readFileSync(path.join(EVIDENCE_DIR, execArRec.artifact), "utf8"));
+      writeLocaleArtifact(evidenceMap, "Executive dashboard", "ar", {
+        ...execArJson,
+        tabletUrl: `${BANK_BASE_URL}/oversight/?app=executive&lang=ar`,
+        scenario4TabletLcrBps: tabletLcrNum,
+        tabletArAudit
+      });
+    }
 
     const enAudit = await auditDom(page, `${appName}-en`, "en");
     writeLocaleArtifact(evidenceMap, appName, "en", {
       url: `${CONTROLLER_DESKTOP_URL}/?view=m02&lang=en`,
+      webUrl: `${BANK_BASE_URL}/controller/?view=m02&lang=en`,
       scenario4: report.crossChannelScenario4,
-      enAudit
+      enAudit,
+      webEnAudit: ctrlWebEnAudit
     });
 
     await page.getByTestId("ctrl-lang-toggle").click();
     await page.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
     assertCleanConsole(unexpectedConsoleErrors, appName);
+    assertCleanConsole(ctrlWebErrs, "Controller-Web");
     assertCleanConsole(execErrs, "Scenario4-Exec");
+    assertCleanConsole(tabletErrs, "Scenario4-Exec-Tablet");
     assertCleanConsole(supErrs, "Scenario4-Supervision");
     writeLocaleArtifact(evidenceMap, appName, "ar", {
       url: `${CONTROLLER_DESKTOP_URL}/?view=m02&lang=ar`,
+      webUrl: `${BANK_BASE_URL}/controller/?view=m02&lang=ar`,
       scenario4: report.crossChannelScenario4,
-      arAudit
+      arAudit,
+      webArAudit: ctrlWebArAudit
     });
   } finally {
-    await Promise.all([ctx.close(), execCtx.close(), supCtx.close()]);
+    await Promise.all([ctx.close(), ctrlWebCtx.close(), execCtx.close(), tabletCtx.close(), supCtx.close()]);
   }
 }
 

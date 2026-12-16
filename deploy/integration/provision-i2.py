@@ -44,6 +44,7 @@ I2_PERSONAS = [
     ("supervisor", "supervisor", "CBE", "SimSupervisor"),
     ("simController", "sim-controller", "Ziad", "SimController"),
     ("techOps", "tech-ops", "Ramy", "TechOps"),
+    ("nedChair", "ned-chair", "NedChair", "BoardChair"),
 ]
 
 

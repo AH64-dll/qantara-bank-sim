@@ -149,3 +149,44 @@ CREATE TABLE reporting.supervisory_inquiry (
     FOREIGN KEY (run, responded_by_actor) REFERENCES organization.actor(run, id),
     FOREIGN KEY (run, retested_by_actor) REFERENCES organization.actor(run, id)
 );
+
+CREATE TABLE integration.channel_application (
+    run uuid NOT NULL REFERENCES integration.run(id),
+    id uuid NOT NULL,
+    application_id text NOT NULL CHECK (btrim(application_id) <> ''),
+    applicant_name text NOT NULL CHECK (btrim(applicant_name) <> ''),
+    ownership_summary text NOT NULL CHECK (btrim(ownership_summary) <> ''),
+    division text NOT NULL CHECK (division IN ('CONV', 'ISL')),
+    status text NOT NULL CHECK (status IN ('DRAFT', 'HANDED_OFF_E01', 'PENDING_KYC', 'ACTIVATED')),
+    beneficial_owners_resolved boolean NOT NULL DEFAULT true,
+    submitted_by_actor uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run, id),
+    UNIQUE (run, application_id),
+    FOREIGN KEY (run, submitted_by_actor) REFERENCES organization.actor(run, id)
+);
+
+CREATE TABLE integration.vault_custody_release (
+    run uuid NOT NULL REFERENCES integration.run(id),
+    id uuid NOT NULL,
+    branch_id text NOT NULL CHECK (btrim(branch_id) <> ''),
+    witness1 text NOT NULL CHECK (btrim(witness1) <> ''),
+    witness2 text NOT NULL CHECK (btrim(witness2) <> '' AND witness2 <> witness1),
+    amount_piastres bigint NOT NULL CHECK (amount_piastres >= 0),
+    recorded_by_actor uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run, id),
+    FOREIGN KEY (run, recorded_by_actor) REFERENCES organization.actor(run, id)
+);
+
+CREATE TABLE integration.employee_workflow_action (
+    run uuid NOT NULL REFERENCES integration.run(id),
+    id uuid NOT NULL,
+    action_code text NOT NULL CHECK (btrim(action_code) <> ''),
+    detail_json jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail_json) = 'object'),
+    actor uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run, id),
+    FOREIGN KEY (run, actor) REFERENCES organization.actor(run, id)
+);

@@ -54,6 +54,7 @@ type Seed struct {
 	Hh01CardId          string            `json:"hh01CardId"`
 	AmlCaseId           string            `json:"amlCaseId"`
 	OpeningSha256       string            `json:"openingSha256"`
+	Sh1PersonID         string            `json:"sh1PersonId"`
 	ConvCapitalPiastres string            `json:"convCapitalPiastres"`
 	IslCapitalPiastres  string            `json:"islCapitalPiastres"`
 	Accounts            map[string]string `json:"accounts"`
@@ -190,7 +191,7 @@ func Connect(ctx context.Context, origin, issuer string, seed Seed, users map[st
 		"hh01", "hh02", "merch01", "treasuryDealer", "treasuryReviewer",
 		"riskAnalyst", "headOfRisk", "complianceOfficer", "amlOfficer", "privacyOfficer",
 		"financeMaker", "financeController", "internalAuditor", "extAud1", "extAud2",
-		"shareholder1", "ceoExec", "supervisor", "simController",
+		"shareholder1", "ceoExec", "supervisor", "simController", "nedChair",
 	} {
 		cred, ok := users[role]
 		if !ok || cred.Username == "" || cred.Password == "" {
@@ -936,9 +937,24 @@ func RunBaselinePart2(ctx context.Context, c *Client, state *RunReport, verifyId
 		"inspectorRole": "EXTERNAL_AUDITOR",
 	}, 403)
 	if err != nil {
-		return fmt.Errorf("EG05 conflicted auditor rejection: %w", err)
+		return fmt.Errorf("EG05 unauthorized shareholder inspect rejection: %w", err)
 	}
-	state.ConflictedAuditorRejected = stAudConflict == 403
+	stShAppoint, shAppointBody, err := c.do(ctx, "nedChair", "POST", "/v1/institutional/governance/auditors/appoint", "base-q4-sh-appoint", map[string]any{
+		"auditorPersonId": c.seed.Sh1PersonID,
+		"bankCompanyId":   c.seed.BankCompanyID,
+		"auditCommitteeId": c.seed.AuditCommitteeID,
+		"auditMeetingId":  c.seed.BoardMeetingID,
+		"firmRef":         "CONFLICTED-SH1-FIRM",
+		"appointedDate":   "2026-01-01",
+		"termUntil":       "2027-01-01",
+	}, 403)
+	if err != nil {
+		return fmt.Errorf("EG05 conflicted auditor appointment rejection: %w", err)
+	}
+	if !strings.Contains(string(shAppointBody), "AUDITOR_INDEPENDENCE_VIOLATION") {
+		return fmt.Errorf("expected AUDITOR_INDEPENDENCE_VIOLATION for conflicted shareholder auditor appointment, got %s", string(shAppointBody))
+	}
+	state.ConflictedAuditorRejected = stAudConflict == 403 && stShAppoint == 403
 
 	if err := c.postJSON(ctx, "extAud1", "/v1/institutional/snapshots/"+state.LastSnapshotID+"/inspect", "base-q4-ea1-insp", map[string]any{
 		"inspectorRole": "EXTERNAL_AUDITOR",

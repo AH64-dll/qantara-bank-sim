@@ -84,6 +84,37 @@ function statusBadgeClass(st?: string): string {
   return "badge badge--normal";
 }
 
+interface StatementVersionItem {
+  id: string;
+  runId: string;
+  snapshotId: string;
+  statementKind: string;
+  bookLabel: string;
+  totalAssetsPiastres: number | string;
+  totalLiabilitiesPiastres: number | string;
+  totalEquityPiastres: number | string;
+  totalIncomePiastres?: number | string;
+  totalExpensePiastres?: number | string;
+  netIncomePiastres: number | string;
+  eliminatedReciprocalPiastres?: number | string;
+  statementDigest: string;
+}
+
+interface DrilldownSourceRow {
+  id: string;
+  statementId: string;
+  snapshotId: string;
+  bookLabel: string;
+  glCode: string;
+  sourceKind: string;
+  journalId: string;
+  lineSeq?: number;
+  debitAmountPiastres: number | string;
+  creditAmountPiastres: number | string;
+  netBalancePiastres: number | string;
+  eliminated?: boolean;
+}
+
 export function OversightApp() {
   const [mode, setMode] = useState<AppMode>(detectInitialMode);
   const [locale, setLocale] = useState<Locale>(detectInitialLocale);
@@ -92,11 +123,22 @@ export function OversightApp() {
   const [execData, setExecData] = useState<ExecOverview | null>(null);
   const [supData, setSupData] = useState<SupervisionData | null>(null);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
+  const [statements, setStatements] = useState<StatementVersionItem[]>([]);
+  const [inspectedSnapshotId, setInspectedSnapshotId] = useState("");
+  const [drilldownRows, setDrilldownRows] = useState<DrilldownSourceRow[]>([]);
+  const [drilldownStmtId, setDrilldownStmtId] = useState("");
   const [questionText, setQuestionText] = useState("");
   const [seriousText, setSeriousText] = useState("");
   const [responseText, setResponseText] = useState("");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const langBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setStatements([]);
+    setInspectedSnapshotId("");
+    setDrilldownRows([]);
+    setDrilldownStmtId("");
+  }, [mode, session?.actorId]);
 
   const t = useCallback((k: OversightKey) => tOversight(locale, k), [locale]);
 
@@ -202,6 +244,34 @@ export function OversightApp() {
       setResponseText("");
       await loadData(session, mode);
     }
+  };
+
+  const inspectSnapshot = async (snapshotId: string) => {
+    setErrorBanner(null);
+    const res = await apiJson<StatementVersionItem[]>(
+      `/api/v1/institutional/snapshots/${encodeURIComponent(snapshotId)}/statements`
+    );
+    if (!res.ok || !res.data) {
+      setErrorBanner(res.error ?? "Failed to load statement versions");
+      return;
+    }
+    setInspectedSnapshotId(snapshotId);
+    setStatements(res.data);
+    setDrilldownRows([]);
+    setDrilldownStmtId("");
+  };
+
+  const drilldownStatement = async (snapshotId: string, statementId: string) => {
+    setErrorBanner(null);
+    const res = await apiJson<DrilldownSourceRow[]>(
+      `/api/v1/institutional/snapshots/${encodeURIComponent(snapshotId)}/drilldown?statementId=${encodeURIComponent(statementId)}`
+    );
+    if (!res.ok || !res.data) {
+      setErrorBanner(res.error ?? "Failed to load ledger drilldown");
+      return;
+    }
+    setDrilldownStmtId(statementId);
+    setDrilldownRows(res.data);
   };
 
   const retestInquiry = async (id: string) => {
@@ -393,19 +463,115 @@ export function OversightApp() {
             {supData && supData.snapshots.length > 0 ? (
               <div className="table-wrap">
                 <table className="ops-table" data-testid="v01-snapshots-table">
-                  <thead><tr><th>{t("col.date")}</th><th>{t("col.phase")}</th><th>{t("col.digest")}</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th scope="col">{t("col.date")}</th>
+                      <th scope="col">{t("col.phase")}</th>
+                      <th scope="col">{t("col.digest")}</th>
+                      <th scope="col">{t("col.actions")}</th>
+                    </tr>
+                  </thead>
                   <tbody>
                     {supData.snapshots.map((snap) => (
                       <tr key={snap.id}>
                         <td><BidiText mono>{snap.asOfDate}</BidiText></td>
                         <td><BidiText mono>{`${snap.phase} (v${snap.versionNo})`}</BidiText></td>
                         <td><BidiText mono>{snap.snapshotDigest.slice(0, 20)}</BidiText></td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void inspectSnapshot(snap.id)}
+                            data-testid={`v01-inspect-${snap.id}`}
+                          >
+                            {t("v01.inspectBtn")}
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : <p style={{ margin: 0 }}>{t("common.noData")}</p>}
+
+            {statements.length > 0 && (
+              <div className="stack" data-testid="v01-statements-panel">
+                <h3 className="card__title">
+                  {t("v01.statementsHeading")} {inspectedSnapshotId ? <BidiText mono>{`(${inspectedSnapshotId.slice(0, 8)})`}</BidiText> : null}
+                </h3>
+                <div className="table-wrap">
+                  <table className="ops-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{locale === "ar" ? "القائمة" : "Statement"}</th>
+                        <th scope="col">{locale === "ar" ? "الدفتر" : "Book"}</th>
+                        <th scope="col">{locale === "ar" ? "الأصول" : "Assets"}</th>
+                        <th scope="col">{locale === "ar" ? "صافي الدخل" : "Net income"}</th>
+                        <th scope="col">{t("col.digest")}</th>
+                        <th scope="col">{t("col.actions")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {statements.map((s, i) => (
+                        <tr key={s.id}>
+                          <td><BidiText mono>{s.statementKind}</BidiText></td>
+                          <td><BidiText mono>{s.bookLabel}</BidiText></td>
+                          <td><BidiText mono>{formatPiastresEgp(String(s.totalAssetsPiastres), locale)}</BidiText></td>
+                          <td><BidiText mono>{formatPiastresEgp(String(s.netIncomePiastres), locale)}</BidiText></td>
+                          <td><BidiText mono>{s.statementDigest.slice(0, 16)}</BidiText></td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => void drilldownStatement(s.snapshotId, s.id)}
+                              data-testid={`v01-drilldown-btn-${i}`}
+                            >
+                              {t("v01.drilldownBtn")}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {drilldownStmtId && (
+              <div className="stack" data-testid="v01-drilldown-panel">
+                <h3 className="card__title">
+                  {t("v01.drilldownHeading")} <BidiText mono>{`(${drilldownStmtId.slice(0, 8)})`}</BidiText>
+                </h3>
+                {drilldownRows.length > 0 ? (
+                  <div className="table-wrap">
+                    <table className="ops-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">{locale === "ar" ? "حساب الأستاذ" : "GL code"}</th>
+                          <th scope="col">{locale === "ar" ? "المصدر" : "Source"}</th>
+                          <th scope="col">{locale === "ar" ? "القيد" : "Journal"}</th>
+                          <th scope="col">{locale === "ar" ? "مدين" : "Debit"}</th>
+                          <th scope="col">{locale === "ar" ? "دائن" : "Credit"}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drilldownRows.map((r) => (
+                          <tr key={r.id}>
+                            <td><BidiText mono>{r.glCode}</BidiText></td>
+                            <td><BidiText mono>{r.sourceKind}</BidiText></td>
+                            <td><BidiText mono>{r.journalId.slice(0, 12)}</BidiText></td>
+                            <td><BidiText mono>{formatPiastresEgp(String(r.debitAmountPiastres), locale)}</BidiText></td>
+                            <td><BidiText mono>{formatPiastresEgp(String(r.creditAmountPiastres), locale)}</BidiText></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p style={{ margin: 0 }}>{t("common.noData")}</p>
+                )}
+              </div>
+            )}
 
             {supData && supData.snapshots.length > 0 && (
               <div className="card" data-testid="v01-inquiry-form">

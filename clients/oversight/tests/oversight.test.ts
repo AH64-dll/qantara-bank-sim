@@ -11,5 +11,5 @@ test("oversight catalog has 100% EN/AR parity and EG01 banner copy", () => {
 
 test("piastres formatter formats negative and billion-scale synthetic balances accurately", () => {
   assert.equal(formatPiastresEgp("500000000000", "en"), "5,000,000,000.00 EGP");
-  assert.equal(formatPiastresEgp("-10000000000", "ar"), "-100,000,000.00 ج.م");
+  assert.equal(formatPiastresEgp("-10000000000", "ar"), "-١٠٠٬٠٠٠٬٠٠٠٫٠٠ ج.م");
 });

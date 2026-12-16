@@ -227,3 +227,66 @@ select:focus-visible {
   font-weight: 700;
   border: 1px solid var(--border-strong);
 }
+
+@media print {
+  html:lang(ar), html:lang(ar-EG) {
+    page: arabic;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 15mm 12mm;
+    @top-center {
+      content: "SIMULATION ONLY · NO REAL FUNDS · SIM-CAIRO-01 · EG01";
+      font: 700 8pt sans-serif;
+      color: #5C2D06;
+    }
+    @bottom-center {
+      content: "EG10 Rights: 2d ref · 15d written response · 15d objection/escalation";
+      font: 600 7.5pt sans-serif;
+      color: #102125;
+    }
+  }
+
+  @page arabic {
+    size: A4 portrait;
+    margin: 15mm 12mm;
+    @top-center {
+      content: "محاكاة · لا تُستخدم أموال حقيقية · SIM-CAIRO-01 · EG01";
+      font: 700 8pt sans-serif;
+      color: #5C2D06;
+    }
+    @bottom-center {
+      content: "حقوق الشكاوى EG10: مرجع يومي عمل · رد ١٥ يوماً · اعتراض ١٥ يوماً";
+      font: 600 7.5pt sans-serif;
+      color: #102125;
+    }
+  }
+
+  html {
+    font-size: 100% !important;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+
+  .skip-link, .no-print {
+    display: none !important;
+  }
+
+  .sim-banner {
+    display: flex !important;
+    background: #FEF3C7 !important;
+    color: #5C2D06 !important;
+    border: 2px solid #B45309 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  tr, .kpi-tile, .alert {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

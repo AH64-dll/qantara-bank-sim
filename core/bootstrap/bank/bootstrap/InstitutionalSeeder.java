@@ -107,8 +107,8 @@ public final class InstitutionalSeeder {
         UUID tellerAActor, tellerBActor, branchMgrBActor, staffOpsActor, corpPrepActor, corpSignActor;
         UUID hh01Actor, hh02Actor, merch01Actor, tdActor, trActor, raActor, horActor, compActor;
         UUID amlActor, privActor, finMakerActor, finCtrlActor, intAudActor, ea1Actor, ea2Actor;
-        UUID sh1Actor, ceoActor, supActor, simCtrlActor, techOpsActor;
-        UUID tdPerson, trPerson, finMakerPerson, finCtrlPerson, supPerson, horPerson, ea1Person, ea2Person;
+        UUID sh1Actor, ceoActor, supActor, simCtrlActor, techOpsActor, ned1Actor;
+        UUID tdPerson, trPerson, finMakerPerson, finCtrlPerson, supPerson, horPerson, ea1Person, ea2Person, sh1Person;
         UUID systemActorId;
 
         try (Connection conn = ds.getConnection()) {
@@ -170,7 +170,7 @@ public final class InstitutionalSeeder {
                 UUID intAudPerson = org.createPerson(conn, runId, UUID.randomUUID(), "Sherif Aziz (Internal Auditor)", "ACTIVE", "SYN-IA-" + runId);
                 ea1Person = org.createPerson(conn, runId, UUID.randomUUID(), "Dr. Amr Ezzat (External Auditor 1)", "ACTIVE", "SYN-EA1-" + runId);
                 ea2Person = org.createPerson(conn, runId, UUID.randomUUID(), "Dr. Nour Sabry (External Auditor 2)", "ACTIVE", "SYN-EA2-" + runId);
-                UUID sh1Person = org.createPerson(conn, runId, UUID.randomUUID(), "Fawzy Barsoum (Shareholder 1)", "ACTIVE", "SYN-SH1-" + runId);
+                sh1Person = org.createPerson(conn, runId, UUID.randomUUID(), "Fawzy Barsoum (Shareholder 1)", "ACTIVE", "SYN-SH1-" + runId);
                 UUID ceoPerson = org.createPerson(conn, runId, UUID.randomUUID(), "Maged El-Masry (CEO Executive)", "ACTIVE", "SYN-CEO-" + runId);
                 supPerson = org.createPerson(conn, runId, UUID.randomUUID(), "CBE Sim Supervisor", "ACTIVE", "SYN-SUP-" + runId);
                 UUID simCtrlPerson = org.createPerson(conn, runId, UUID.randomUUID(), "Ziad Tarek (Sim Controller)", "ACTIVE", "SYN-SIM-" + runId);
@@ -205,7 +205,8 @@ public final class InstitutionalSeeder {
                 supActor = org.createActor(conn, runId, UUID.randomUUID(), reqSub(subjects, "supervisor"), supPerson, ActorKind.HUMAN, "ACTIVE");
                 simCtrlActor = org.createActor(conn, runId, UUID.randomUUID(), reqSub(subjects, "simController"), simCtrlPerson, ActorKind.HUMAN, "ACTIVE");
                 techOpsActor = org.createActor(conn, runId, UUID.randomUUID(), reqSub(subjects, "techOps"), techOpsPerson, ActorKind.HUMAN, "ACTIVE");
-                UUID ned1Actor = org.createActor(conn, runId, UUID.randomUUID(), "ned1:" + runId, ned1Person, ActorKind.HUMAN, "ACTIVE");
+                String ned1Sub = subjects.has("nedChair") ? reqSub(subjects, "nedChair") : "ned1:" + runId;
+                ned1Actor = org.createActor(conn, runId, UUID.randomUUID(), ned1Sub, ned1Person, ActorKind.HUMAN, "ACTIVE");
 
                 // Chart + Initial Period + Clock
                 ChartCatalog.seedChart(conn, runId, START_DATE.minusDays(10), systemActorId, corr);
@@ -420,7 +421,7 @@ public final class InstitutionalSeeder {
                 grantInst(access, conn, runId, ceoPerson, "CEO", RiskAndGovernanceService.ACTION_RETEST_RECOVERY, RiskAndGovernanceService.PURPOSE_BOARD_GOVERNANCE, eff, issuerPerson, grantReviewer, corr);
                 grantInst(access, conn, runId, ceoPerson, "CEO", "VIEW_EXECUTIVE_DASHBOARD", "MANAGEMENT_REPORTING", eff, issuerPerson, grantReviewer, corr);
 
-                // Auditors (strictly separated: internal vs 2 distinct external, plus shareholder1 with EXTERNAL_AUDITOR grant but NO appointment!)
+                // Auditors (strictly separated: internal vs 2 distinct external; shareholder1 holds equity without EXTERNAL_AUDITOR grant or appointment)
                 grantInst(access, conn, runId, intAudPerson, "INTERNAL_AUDITOR", FinancialReportingService.ACTION_INSPECT_STATEMENTS, "INTERNAL_AUDITOR", eff, issuerPerson, grantReviewer, corr);
                 grantInst(access, conn, runId, intAudPerson, "INTERNAL_AUDITOR", RiskAndGovernanceService.ACTION_RETEST_RECOVERY, RiskAndGovernanceService.PURPOSE_BOARD_GOVERNANCE, eff, issuerPerson, grantReviewer, corr);
                 for (UUID eaP : List.of(ea1Person, ea2Person)) {
@@ -620,6 +621,7 @@ public final class InstitutionalSeeder {
         seed.put("openingSha256", openingSha);
         seed.put("grantIssuerPerson", issuerPerson.toString());
         seed.put("grantReviewerPerson", grantReviewer.toString());
+        seed.put("sh1PersonId", sh1Person.toString());
         seed.put("convCapitalPiastres", Long.toString(convCapPiastres));
         seed.put("islCapitalPiastres", Long.toString(islCapPiastres));
 
@@ -674,6 +676,7 @@ public final class InstitutionalSeeder {
         actorsNode.put("supervisor", supActor.toString());
         actorsNode.put("simController", simCtrlActor.toString());
         actorsNode.put("techOps", techOpsActor.toString());
+        actorsNode.put("nedChair", ned1Actor.toString());
 
         Files.createDirectories(outPath.toAbsolutePath().getParent());
         MAPPER.writerWithDefaultPrettyPrinter().writeValue(outPath.toFile(), seed);

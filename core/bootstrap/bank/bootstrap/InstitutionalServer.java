@@ -385,6 +385,7 @@ public final class InstitutionalServer implements AutoCloseable {
             case "ceo-exec", "ceoExec" -> "ceoExec";
             case "supervisor" -> "supervisor";
             case "sim-controller", "simController" -> "simController";
+            case "ned-chair", "nedChair" -> "nedChair";
             default -> raw.trim();
         };
     }

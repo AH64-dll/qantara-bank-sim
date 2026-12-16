@@ -64,8 +64,35 @@ final class InstitutionalOpsHandler {
     private static final Set<String> EXEC_OVERSIGHT_ROLES = Set.of(
             "CEO", "NON_EXECUTIVE_DIRECTOR", "HEAD_OF_RISK", "RISK_ANALYST",
             "CONTROLLER", "COMPLIANCE_OFFICER", "SUPERVISOR", "EXTERNAL_AUDITOR", "SIMULATION_CONTROLLER");
-    private static final Set<String> NON_PAYMENT_EXEC_ROLES = Set.of(
-            "CEO", "SUPERVISOR", "SIMULATION_CONTROLLER", "SIM CONTROLLER", "SERVICE_OPERATOR", "TECH OPS");
+    private static final Set<String> NON_PAYMENT_ROLES = Set.of(
+            "ACCESS_ADMIN", "SERVICE_OPERATOR", "SIMULATION_CONTROLLER", "SUPERVISOR",
+            "SIMULATED_PEER", "INTERNAL_AUDITOR", "EXTERNAL_AUDITOR",
+            "CEO", "NON_EXECUTIVE_DIRECTOR", "HEAD_OF_RISK", "RISK_ANALYST",
+            "COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "AML_INVESTIGATOR",
+            "AML_REPORTING_OFFICER", "PRIVACY_REVIEWER");
+    private static final Set<String> TILL_VIEW_ROLES = Set.of(
+            "HEAD_TELLER", "TELLER", "BRANCH_MANAGER", "CONTROLLER", "INTERNAL_AUDITOR", "SUPERVISOR");
+    private static final Set<String> PAYROLL_VIEW_ROLES = Set.of(
+            "COMPANY_PREPARER", "COMPANY_SIGNATORY", "PAYMENT_OPERATOR", "CONTROLLER", "INTERNAL_AUDITOR", "SUPERVISOR");
+    private static final Set<String> STAFF_OVERSIGHT_ROLES = Set.of(
+            "PAYMENT_OPERATOR", "BRANCH_MANAGER", "HEAD_TELLER", "TELLER",
+            "CONTROLLER", "HEAD_OF_RISK", "RISK_ANALYST",
+            "COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "AML_INVESTIGATOR", "AML_REPORTING_OFFICER",
+            "PRIVACY_REVIEWER", "INTERNAL_AUDITOR", "EXTERNAL_AUDITOR",
+            "SUPERVISOR", "CEO", "NON_EXECUTIVE_DIRECTOR", "SERVICE_OPERATOR", "SIMULATION_CONTROLLER",
+            "TREASURY_DEALER", "TREASURY_REVIEWER");
+    private static final Set<String> RISK_VIEW_ROLES = Set.of(
+            "HEAD_OF_RISK", "RISK_ANALYST", "CEO", "SUPERVISOR", "COMPLIANCE_OFFICER",
+            "HEAD_OF_COMPLIANCE", "CONTROLLER", "EXTERNAL_AUDITOR", "INTERNAL_AUDITOR", "SIMULATION_CONTROLLER");
+    private static final Set<String> COMPLIANCE_VIEW_ROLES = Set.of(
+            "COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "HEAD_OF_RISK",
+            "INTERNAL_AUDITOR", "EXTERNAL_AUDITOR", "SUPERVISOR", "CEO", "CONTROLLER");
+    private static final Set<String> GOVERNANCE_VIEW_ROLES = Set.of(
+            "CONTROLLER", "COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "HEAD_OF_RISK",
+            "INTERNAL_AUDITOR", "EXTERNAL_AUDITOR", "SUPERVISOR", "CEO", "NON_EXECUTIVE_DIRECTOR");
+    private static final Set<String> SNAPSHOT_VIEW_ROLES = Set.of(
+            "CONTROLLER", "INTERNAL_AUDITOR", "EXTERNAL_AUDITOR", "SUPERVISOR",
+            "CEO", "HEAD_OF_RISK", "COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "PAYMENT_OPERATOR");
 
     private static final Pattern P_CARD_OP = Pattern.compile("^/v1/cards/authorizations/([^/]+)/(captures|releases|settle|refunds)$");
     private static final Pattern P_CARD_FREEZE = Pattern.compile("^/v1/cards/([^/]+)/freeze$");
@@ -591,6 +618,7 @@ final class InstitutionalOpsHandler {
                             LocalDate.parse(body.path("asOfDate").asText(now.businessDate().toString())),
                             actor.policy());
                 } else if ("/v1/institutional/risk/escalations".equals(path) && "GET".equals(method)) {
+                    requireAnyRole(conn, actor, RISK_VIEW_ROLES, corr);
                     result = listEscalations(conn, actor.runId());
                 } else if ("/v1/institutional/risk/escalations".equals(path) && "POST".equals(method)) {
                     result = risk.triggerRecoveryEscalation(conn, rctx,
@@ -631,6 +659,7 @@ final class InstitutionalOpsHandler {
                             "EG03/EG08: يُحظر على الإدارة التنفيذية حجب تقارير المخاطر أو الامتثال.");
                     return;
                 } else if ("/v1/institutional/compliance/reports".equals(path) && "GET".equals(method)) {
+                    requireAnyRole(conn, actor, COMPLIANCE_VIEW_ROLES, corr);
                     result = listComplianceReports(conn, actor.runId());
                 } else if ("/v1/institutional/compliance/reports".equals(path) && "POST".equals(method)) {
                     requireAnyRole(conn, actor, Set.of("COMPLIANCE_OFFICER", "HEAD_OF_COMPLIANCE", "INTERNAL_AUDITOR"), corr);
@@ -651,6 +680,7 @@ final class InstitutionalOpsHandler {
                     }
                     result = MAPPER.createObjectNode().put("id", rid.toString()).put("status", "PUBLISHED");
                 } else if ("/v1/institutional/governance/meetings".equals(path) && "GET".equals(method)) {
+                    requireAnyRole(conn, actor, GOVERNANCE_VIEW_ROLES, corr);
                     result = listGovernanceMeetings(conn, actor.runId());
                 } else if ("/v1/institutional/governance/meetings".equals(path) && "POST".equals(method)) {
                     requireAnyRole(conn, actor, Set.of("NON_EXECUTIVE_DIRECTOR", "COMPLIANCE_OFFICER", "HEAD_OF_RISK", "INTERNAL_AUDITOR", "SUPERVISOR"), corr);
@@ -673,6 +703,7 @@ final class InstitutionalOpsHandler {
                     }
                     result = MAPPER.createObjectNode().put("id", mid.toString()).put("quorumMet", body.path("quorumMet").asBoolean(true));
                 } else if ("/v1/institutional/governance/verify".equals(path) && "GET".equals(method)) {
+                    requireAnyRole(conn, actor, GOVERNANCE_VIEW_ROLES, corr);
                     List<UUID> audActors = new ArrayList<>();
                     UUID ea1 = optSeedActor(seedInfo, "extAud1");
                     UUID ea2 = optSeedActor(seedInfo, "extAud2");
@@ -903,7 +934,9 @@ final class InstitutionalOpsHandler {
                     }
                     result = job;
                 } else if ("/v1/institutional/snapshots".equals(path) && "GET".equals(method)) {
-                    result = listSnapshots(conn, actor.runId());
+                    requireAnyRole(conn, actor, SNAPSHOT_VIEW_ROLES, corr);
+                    Set<String> viewerRoles = loadActivePersonRoles(conn, actor);
+                    result = listSnapshots(conn, actor.runId(), viewerRoles.contains("CONTROLLER"));
                 } else if ("/v1/institutional/snapshots".equals(path) && "POST".equals(method)) {
                     result = reporting.generateSnapshotAndStatements(conn, rctx, uuid(body, "periodId"),
                             Instant.parse(body.path("cutoff").asText(now.currentInstant().toString())),
@@ -914,8 +947,12 @@ final class InstitutionalOpsHandler {
                     UUID snapId = UUID.fromString(m.group(1));
                     String op = m.group(2);
                     if ("statements".equals(op) && "GET".equals(method)) {
+                        requireAnyRole(conn, actor, SNAPSHOT_VIEW_ROLES, corr);
+                        requirePublishedSnapshotUnlessController(conn, actor, snapId, corr);
                         result = reporting.listStatementsForSnapshot(conn, actor.runId(), snapId);
                     } else if ("drilldown".equals(op) && "GET".equals(method)) {
+                        requireAnyRole(conn, actor, SNAPSHOT_VIEW_ROLES, corr);
+                        requirePublishedSnapshotUnlessController(conn, actor, snapId, corr);
                         Map<String, String> q = InstitutionalServer.parseQuery(ex.getRequestURI().getRawQuery());
                         UUID stmtId = UUID.fromString(q.get("statementId"));
                         String gl = q.get("gl");
@@ -1096,6 +1133,8 @@ final class InstitutionalOpsHandler {
                 }
                 if ("/v1/simulation/compare".equals(path)) {
                     if ("GET".equals(method)) {
+                        requireAnyRole(conn, actor, Set.of("SIMULATION_CONTROLLER", "CEO", "SUPERVISOR",
+                                "HEAD_OF_RISK", "CONTROLLER", "EXTERNAL_AUDITOR"), corr);
                         ArrayNode rows = listReplaySummaries(conn, actor.runId());
                         conn.commit();
                         InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode().set("runs", rows));
@@ -1220,6 +1259,20 @@ final class InstitutionalOpsHandler {
                     }
                 }
             }
+            Savepoint spConv = conn.setSavepoint();
+            try {
+                risk.evaluateAndRecordRisk(conn, riskCtx, Book.CONV, now.businessDate(), actor.policy());
+                conn.releaseSavepoint(spConv);
+            } catch (Exception ignored) {
+                conn.rollback(spConv);
+            }
+            Savepoint spIsl = conn.setSavepoint();
+            try {
+                risk.evaluateAndRecordRisk(conn, riskCtx, Book.ISL, now.businessDate(), actor.policy());
+                conn.releaseSavepoint(spIsl);
+            } catch (Exception ignored) {
+                conn.rollback(spIsl);
+            }
             snapView = risk.evaluateAndRecordRisk(conn, riskCtx, null, now.businessDate(), actor.policy());
             if (!"NORMAL".equals(snapView.overallStatus()) && supActor != null) {
                 Savepoint spEsc = conn.setSavepoint();
@@ -1330,10 +1383,12 @@ final class InstitutionalOpsHandler {
         PaymentContext pctx = new PaymentContext(actor.runId(), actor.actorId(), now.currentInstant(), key, corr, actor.policy());
 
         if ("/v1/p3/transfers".equals(path) && "POST".equals(method)) {
-            if (isNonPaymentActor(actor)) {
-                InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
-                        "Oversight/Executive roles cannot execute transfers.", "أدوار الرقابة والإدارة لا تملك صلاحية التحويل.");
-                return;
+            try (Connection conn = dataSource.getConnection()) {
+                if (isNonPaymentActor(conn, actor)) {
+                    InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
+                            "Oversight/Executive roles cannot execute transfers.", "أدوار الرقابة والإدارة لا تملك صلاحية التحويل.");
+                    return;
+                }
             }
             String debitId = resolveAccountRefByAlias(actor.runId(), body.path("debitAccountId").asText());
             String creditId = resolveAccountRefByAlias(actor.runId(), body.path("creditAccountId").asText());
@@ -1354,6 +1409,13 @@ final class InstitutionalOpsHandler {
             return;
         }
         if ("/v1/p3/payroll/prepare".equals(path) && "POST".equals(method)) {
+            try (Connection conn = dataSource.getConnection()) {
+                if (isNonPaymentActor(conn, actor)) {
+                    InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
+                            "Oversight/Executive roles cannot prepare payroll batches.", "أدوار الرقابة والإدارة لا تملك صلاحية إعداد كشوف الرواتب.");
+                    return;
+                }
+            }
             String debitId = resolveAccountRefByAlias(actor.runId(), body.path("debitAccountId").asText());
             String creditId = resolveAccountRefByAlias(actor.runId(), body.path("creditAccountId").asText());
             String amount = body.path("amountPiastres").asText("0");
@@ -1382,12 +1444,49 @@ final class InstitutionalOpsHandler {
             return;
         }
         if ((m = P_P3_PAYROLL_APPROVE.matcher(path)).matches() && "POST".equals(method)) {
+            try (Connection conn = dataSource.getConnection()) {
+                if (isNonPaymentActor(conn, actor)) {
+                    InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
+                            "Oversight/Executive roles cannot approve payroll batches.", "أدوار الرقابة والإدارة لا تملك صلاحية اعتماد كشوف الرواتب.");
+                    return;
+                }
+            }
             UUID batchId = UUID.fromString(m.group(1));
             ApprovalResponse resp = payments.approvePayroll(pctx, batchId,
                     new ApprovalRequest(body.path("expectedRevision").asInt(1), "APPROVE"));
             String postRef = resp.postingIds().isEmpty() ? resp.instructionId() : resp.postingIds().get(0);
-            ObjectNode receipt = buildBffReceipt(body.path("clientInstructionId").asText(key), key, now, "CONV",
-                    "300000", "SETTLED", "ACCT-****-CORP01", "ACCT-****-HH01", postRef);
+            String bookLabel = "CONV";
+            String totalStr = "300000";
+            String debitMasked = "ACCT-****-CORP01";
+            String creditMasked = "ACCT-****-EMP";
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("""
+                         SELECT r.total, sa.reference, sa.book,
+                                (SELECT da.reference FROM payments.payroll_item pi
+                                 JOIN accounts.account da ON da.run = pi.run AND da.id = pi.destination
+                                 WHERE pi.run = r.run AND pi.revision = r.id
+                                 ORDER BY pi.item_key LIMIT 1) AS first_dest
+                         FROM payments.instruction_revision r
+                         LEFT JOIN accounts.account sa ON sa.run = r.run AND sa.id = r.source
+                         WHERE r.run = ? AND r.instruction = ? AND r.revision = ?
+                         """)) {
+                ps.setObject(1, actor.runId());
+                ps.setObject(2, batchId);
+                ps.setInt(3, Math.toIntExact(resp.revision()));
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        totalStr = Long.toString(rs.getLong(1));
+                        String sRef = rs.getString(2);
+                        String sBook = rs.getString(3);
+                        String dRef = rs.getString(4);
+                        if (sBook != null && !sBook.isBlank()) bookLabel = sBook;
+                        if (sRef != null && !sRef.isBlank()) debitMasked = "ACCT-****-" + sRef.toUpperCase(Locale.ROOT);
+                        if (dRef != null && !dRef.isBlank()) creditMasked = "ACCT-****-" + dRef.toUpperCase(Locale.ROOT);
+                    }
+                }
+            }
+            ObjectNode receipt = buildBffReceipt(body.path("clientInstructionId").asText(key), key, now, bookLabel,
+                    totalStr, "SETTLED", debitMasked, creditMasked, postRef);
             ObjectNode out = MAPPER.createObjectNode();
             out.set("receipt", receipt);
             out.putObject("batch").put("batchId", resp.instructionId()).put("status", resp.state()).put("revision", resp.revision());
@@ -1427,15 +1526,8 @@ final class InstitutionalOpsHandler {
             return;
         }
         if ("/v1/p3/kiosk/withdraw".equals(path) && "POST".equals(method)) {
-            if (isNonPaymentActor(actor)) {
-                InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
-                        "Oversight/Executive roles cannot execute ATM withdrawals.",
-                        "أدوار الرقابة والإدارة لا تملك صلاحية السحب من الصراف الآلي.");
-                return;
-            }
             String acctAlias = body.path("accountId").asText("hh-01-conv");
             String resolvedRef = resolveAccountRefByAlias(actor.runId(), acctAlias);
-            payments.getAccountPosition(PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant()), resolvedRef);
             UUID atmId = UUID.fromString(seedInfo.path("atmBId").asText());
             UUID acctId = UUID.fromString(resolveAccountUuidStr(actor.runId(), acctAlias));
             long amt = Long.parseLong(body.path("amountPiastres").asText("50000"));
@@ -1443,6 +1535,35 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    Set<String> callerRoles = loadActivePersonRoles(conn, actor);
+                    if (hasAnyRole(callerRoles, NON_PAYMENT_ROLES) || !callerRoles.contains("INDIVIDUAL_CUSTOMER")) {
+                        InstitutionalServer.sendBilingualError(ex, 403, "KIOSK_ROLE_REQUIRED", corr,
+                                "Self-service ATM withdrawals require an active customer owner session.",
+                                "يتطلب السحب من الصراف الآلي جلسة عميل مالك للحساب.");
+                        return;
+                    }
+                    boolean isDirectOwner = false;
+                    if (actor.personId() != null) {
+                        try (PreparedStatement ops = conn.prepareStatement("""
+                                SELECT 1 FROM accounts.party_link
+                                WHERE run = ? AND account = ? AND person = ? AND capacity = 'OWNER' AND until IS NULL
+                                LIMIT 1
+                                """)) {
+                            ops.setObject(1, actor.runId());
+                            ops.setObject(2, acctId);
+                            ops.setObject(3, actor.personId());
+                            try (ResultSet ors = ops.executeQuery()) {
+                                isDirectOwner = ors.next();
+                            }
+                        }
+                    }
+                    if (!isDirectOwner) {
+                        InstitutionalServer.sendBilingualError(ex, 403, "NOT_ACCOUNT_OWNER", corr,
+                                "ATM self-service withdrawal is restricted to the direct account owner.",
+                                "السحب الذاتي عبر الصراف الآلي مقصور على المالك المباشر للحساب.");
+                        return;
+                    }
+                    payments.getAccountPosition(PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant()), resolvedRef);
                     RailsContext rctx = new RailsContext(actor.runId(), atmOpId, corr, key, actor.policy(), now.currentInstant());
                     AtmSessionView sess = atm.reserveDispense(conn, rctx, atmId, acctId, body.path("clientInstructionId").asText(key),
                             amt, now.currentInstant().plusSeconds(300));
@@ -1477,10 +1598,35 @@ final class InstitutionalOpsHandler {
         if ("/v1/p3/branch/vault".equals(path) && "POST".equals(method)) {
             String w1 = body.path("witness1").asText("").trim();
             String w2 = body.path("witness2").asText("").trim();
+            long amt = parseLongSafe(body.path("amountPiastres").asText("100000"));
             if (w1.isEmpty() || w2.isEmpty() || w1.equals(w2)) {
                 InstitutionalServer.sendBilingualError(ex, 422, "INVALID_WITNESS", corr,
                         "Two distinct witnesses required for B01 dual custody", "مطلوب شاهدان مختلفان للرقابة الثنائية");
                 return;
+            }
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                try {
+                    requireAnyRole(conn, actor, Set.of("BRANCH_MANAGER", "HEAD_TELLER"), corr);
+                    UUID relId = UUID.randomUUID();
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                            INSERT INTO integration.vault_custody_release
+                                (run, id, branch_id, witness1, witness2, amount_piastres, recorded_by_actor)
+                            VALUES (?, ?, 'BRANCH-B', ?, ?, ?, ?)
+                            """)) {
+                        ps.setObject(1, actor.runId());
+                        ps.setObject(2, relId);
+                        ps.setString(3, w1);
+                        ps.setString(4, w2);
+                        ps.setLong(5, Math.max(0L, amt));
+                        ps.setObject(6, actor.actorId());
+                        ps.executeUpdate();
+                    }
+                    conn.commit();
+                } catch (Exception ex2) {
+                    conn.rollback();
+                    throw ex2;
+                }
             }
             InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode()
                     .put("messageEn", "B01 dual-custody release recorded (" + w1 + " != " + w2 + ").")
@@ -1489,10 +1635,33 @@ final class InstitutionalOpsHandler {
         }
         if ("/v1/p3/employee/action".equals(path) && "POST".equals(method)) {
             String act = body.path("action").asText();
-            if ("TEST_SELF_GRANT_E16".equals(act)) {
-                InstitutionalServer.sendBilingualError(ex, 403, "SELF_APPROVAL", corr,
-                        "Self-grant of conflicting role prohibited.", "يُحظر منح الصلاحية الذاتي أو تعارض الأدوار.");
-                return;
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                try {
+                    requireAnyRole(conn, actor, Set.of("PAYMENT_OPERATOR", "BRANCH_MANAGER", "CONTROLLER", "HEAD_OF_RISK", "COMPLIANCE_OFFICER"), corr);
+                    if ("TEST_SELF_GRANT_E16".equals(act)) {
+                        conn.rollback();
+                        InstitutionalServer.sendBilingualError(ex, 403, "SELF_APPROVAL", corr,
+                                "Self-grant of conflicting role prohibited.", "يُحظر منح الصلاحية الذاتي أو تعارض الأدوار.");
+                        return;
+                    }
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                            INSERT INTO integration.employee_workflow_action
+                                (run, id, action_code, detail_json, actor)
+                            VALUES (?, ?, ?, ?::jsonb, ?)
+                            """)) {
+                        ps.setObject(1, actor.runId());
+                        ps.setObject(2, UUID.randomUUID());
+                        ps.setString(3, act);
+                        ps.setString(4, MAPPER.writeValueAsString(body));
+                        ps.setObject(5, actor.actorId());
+                        ps.executeUpdate();
+                    }
+                    conn.commit();
+                } catch (Exception ex2) {
+                    conn.rollback();
+                    throw ex2;
+                }
             }
             InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode()
                     .put("messageEn", "Executed live action " + act + " in PostgreSQL run " + actor.runId())
@@ -1500,12 +1669,54 @@ final class InstitutionalOpsHandler {
             return;
         }
         if ("/v1/p3/applications".equals(path) && "POST".equals(method)) {
+            String appId = body.path("applicationId").asText("APP-" + corr.toString().substring(0, 6));
+            String applicantName = body.path("applicantName").asText("Synthetic Applicant");
+            String ownershipSummary = body.path("ownershipSummary").asText("100% Synthetic Owner");
+            String division = body.path("division").asText("CONV");
+            String status = body.path("submitToE01").asBoolean(false) ? "HANDED_OFF_E01" : "DRAFT";
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                try {
+                    if (isNonPaymentActor(conn, actor)) {
+                        conn.rollback();
+                        InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
+                                "Oversight/Executive roles cannot submit public onboarding applications.",
+                                "أدوار الرقابة والإدارة لا تملك صلاحية تقديم طلبات فتح الحساب.");
+                        return;
+                    }
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                            INSERT INTO integration.channel_application
+                                (run, id, application_id, applicant_name, ownership_summary, division, status, beneficial_owners_resolved, submitted_by_actor)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, true, ?)
+                            ON CONFLICT (run, application_id) DO UPDATE
+                            SET applicant_name = EXCLUDED.applicant_name,
+                                ownership_summary = EXCLUDED.ownership_summary,
+                                division = EXCLUDED.division,
+                                status = EXCLUDED.status,
+                                updated_at = now()
+                            """)) {
+                        ps.setObject(1, actor.runId());
+                        ps.setObject(2, UUID.randomUUID());
+                        ps.setString(3, appId);
+                        ps.setString(4, applicantName);
+                        ps.setString(5, ownershipSummary);
+                        ps.setString(6, division);
+                        ps.setString(7, status);
+                        ps.setObject(8, actor.actorId());
+                        ps.executeUpdate();
+                    }
+                    conn.commit();
+                } catch (Exception ex2) {
+                    conn.rollback();
+                    throw ex2;
+                }
+            }
             ObjectNode app = MAPPER.createObjectNode()
-                    .put("applicationId", body.path("applicationId").asText("APP-" + corr.toString().substring(0, 6)))
-                    .put("applicantName", body.path("applicantName").asText("Synthetic Applicant"))
-                    .put("ownershipSummary", body.path("ownershipSummary").asText("100% Synthetic Owner"))
-                    .put("division", body.path("division").asText("CONV"))
-                    .put("status", body.path("submitToE01").asBoolean(false) ? "HANDED_OFF_E01" : "DRAFT")
+                    .put("applicationId", appId)
+                    .put("applicantName", applicantName)
+                    .put("ownershipSummary", ownershipSummary)
+                    .put("division", division)
+                    .put("status", status)
                     .put("beneficialOwnersResolved", true)
                     .put("submittedByActorId", actor.actorId().toString());
             InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode().set("application", app));
@@ -1517,11 +1728,36 @@ final class InstitutionalOpsHandler {
                         "Explicit consent is required.", "الموافقة الصريحة مطلوبة.");
                 return;
             }
+            String appId = "R01-" + corr.toString().substring(0, 6);
+            String division = body.path("division").asText("CONV");
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                try {
+                    requireAnyRole(conn, actor, Set.of("INDIVIDUAL_CUSTOMER", "PAYMENT_OPERATOR", "BRANCH_MANAGER"), corr);
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                            INSERT INTO integration.channel_application
+                                (run, id, application_id, applicant_name, ownership_summary, division, status, beneficial_owners_resolved, submitted_by_actor)
+                            VALUES (?, ?, ?, ?, 'Self', ?, 'PENDING_KYC', true, ?)
+                            """)) {
+                        ps.setObject(1, actor.runId());
+                        ps.setObject(2, UUID.randomUUID());
+                        ps.setString(3, appId);
+                        ps.setString(4, actor.alias());
+                        ps.setString(5, division);
+                        ps.setObject(6, actor.actorId());
+                        ps.executeUpdate();
+                    }
+                    conn.commit();
+                } catch (Exception ex2) {
+                    conn.rollback();
+                    throw ex2;
+                }
+            }
             ObjectNode app = MAPPER.createObjectNode()
-                    .put("applicationId", "R01-" + corr.toString().substring(0, 6))
+                    .put("applicationId", appId)
                     .put("applicantName", actor.alias())
                     .put("ownershipSummary", "Self")
-                    .put("division", body.path("division").asText("CONV"))
+                    .put("division", division)
                     .put("status", "PENDING_KYC")
                     .put("beneficialOwnersResolved", true)
                     .put("submittedByActorId", actor.actorId().toString());
@@ -1577,7 +1813,7 @@ final class InstitutionalOpsHandler {
         ObjectNode tills = root.putObject("tills");
         ObjectNode atmNode = root.putObject("atm");
         root.putArray("complaints");
-        root.putArray("applications");
+        ArrayNode applicationsNode = root.putArray("applications");
         root.putNull("card");
         root.putArray("bills");
         root.putArray("suppliers");
@@ -1587,11 +1823,16 @@ final class InstitutionalOpsHandler {
         ObjectNode empOps = root.putObject("employeeOps");
         empOps.put("productVersion", 1).put("murabahaPossessionVerified", true)
                 .putNull("clearingTimeoutCaseId").put("disputeRefundCount", 0);
-        empOps.putArray("vaultReleases");
+        ArrayNode vaultReleasesNode = empOps.putArray("vaultReleases");
         root.putArray("activity");
 
         PaymentContext rctx = PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant());
         try (Connection conn = dataSource.getConnection()) {
+            Set<String> callerRoles = loadActivePersonRoles(conn, actor);
+            boolean canSeeTills = hasAnyRole(callerRoles, TILL_VIEW_ROLES);
+            boolean canSeePayroll = hasAnyRole(callerRoles, PAYROLL_VIEW_ROLES);
+            boolean canSeeStaffOps = hasAnyRole(callerRoles, STAFF_OVERSIGHT_ROLES);
+            boolean canSeeAtm = canSeeTills || callerRoles.contains("INDIVIDUAL_CUSTOMER");
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT id, reference, book, branch FROM accounts.account WHERE run = ? AND status = 'ACTIVE' ORDER BY reference")) {
                 ps.setObject(1, actor.runId());
@@ -1656,7 +1897,7 @@ final class InstitutionalOpsHandler {
                         String kind = rs.getString(3);
                         String br = rs.getObject(4).toString().equals(seedInfo.path("branchBId").asText()) ? "BRANCH-B" : "BRANCH-A";
                         String bal = Long.toString(rs.getLong(5));
-                        if ("TILL".equals(kind)) {
+                        if ("TILL".equals(kind) && canSeeTills) {
                             ObjectNode tn = tills.putObject(code).put("tillId", code).put("branchId", br).put("shiftOpen", true)
                                     .put("assignedTellerId", actor.actorId().toString()).put("openingPiastres", bal)
                                     .put("currentBalancePiastres", bal).putNull("closingCountedPiastres")
@@ -1671,19 +1912,23 @@ final class InstitutionalOpsHandler {
                                 atn.setAll(tn);
                                 atn.put("tillId", tillAlias);
                             }
-                        } else if ("ATM".equals(kind)) {
+                        } else if ("ATM".equals(kind) && canSeeAtm) {
                             atmNode.put("atmId", code).put("branchId", br).put("cassettePiastres", bal).putNull("uncertainInvestigationCaseId");
                         }
                     }
                 }
             }
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT id, contract_ref, book, product_code, principal, accrued_income, deferred_profit, state
-                    FROM products.contract WHERE run = ? ORDER BY created_at DESC LIMIT 10
+                    SELECT c.id, c.contract_ref, c.book, c.product_code, c.principal, c.accrued_income, c.deferred_profit, c.state, a.reference
+                    FROM products.contract c
+                    JOIN accounts.account a ON a.run = c.run AND a.id = c.account
+                    WHERE c.run = ? ORDER BY c.created_at DESC LIMIT 20
                     """)) {
                 ps.setObject(1, actor.runId());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
+                        String acctRef = rs.getString(9);
+                        if (!canSeeStaffOps && !positions.has(acctRef)) continue;
                         financing.addObject()
                                 .put("contractId", rs.getObject(1).toString())
                                 .put("contractRef", rs.getString(2))
@@ -1698,103 +1943,155 @@ final class InstitutionalOpsHandler {
                     }
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT i.id, i.client_instruction_id, i.maker, i.current_revision, i.state, r.total, a.reference, a.book
-                    FROM payments.instruction i
-                    JOIN payments.instruction_revision r ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
-                    LEFT JOIN accounts.account a ON a.run = r.run AND a.id = r.source
-                    WHERE i.run = ? AND i.kind = 'PAYROLL'
-                    ORDER BY i.created_at DESC LIMIT 10
-                    """)) {
-                ps.setObject(1, actor.runId());
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        UUID batchUuid = (UUID) rs.getObject(1);
-                        int rev = rs.getInt(4);
-                        String book = rs.getString(8);
-                        ObjectNode bn = batches.addObject()
-                                .put("batchId", batchUuid.toString())
-                                .put("clientInstructionId", rs.getString(2))
-                                .put("idempotencyKey", "payroll-approve-" + batchUuid + "-rev" + rev)
-                                .put("preparerActorId", rs.getObject(3).toString())
-                                .putNull("approverActorId")
-                                .put("revision", rev)
-                                .put("status", mapBffPayrollStatus(rs.getString(5)))
-                                .put("debitAccountId", "acct-corp-01")
-                                .put("debitAccountMasked", "ACCT-****-CORP01")
-                                .put("creditAccountId", "acct-emp-01")
-                                .put("amountPiastres", Long.toString(rs.getLong(6)))
-                                .put("feesPiastres", "0")
-                                .put("businessDate", now.businessDate().toString())
-                                .put("division", book != null ? book : "CONV");
-                        ArrayNode itemsArr = bn.putArray("items");
-                        try (PreparedStatement ips = conn.prepareStatement("""
-                                SELECT pi.item_key, pi.amount, pi.state, da.reference
-                                FROM payments.payroll_item pi
-                                JOIN payments.instruction_revision pir ON pir.run = pi.run AND pir.id = pi.revision
-                                LEFT JOIN accounts.account da ON da.run = pi.run AND da.id = pi.destination
-                                WHERE pi.run = ? AND pir.instruction = ? AND pir.revision = ?
-                                ORDER BY pi.item_key
-                                """)) {
-                            ips.setObject(1, actor.runId());
-                            ips.setObject(2, batchUuid);
-                            ips.setInt(3, rev);
-                            try (ResultSet irs = ips.executeQuery()) {
-                                while (irs.next()) {
-                                    String destRef = irs.getString(4);
-                                    String masked = destRef != null ? "ACCT-****-" + destRef.toUpperCase(Locale.ROOT) : "ACCT-****-EMP";
-                                    String ist = switch (irs.getString(3)) {
-                                        case "POSTED" -> "SETTLED";
-                                        case "REJECTED", "FAILED", "CANCELLED" -> "REJECTED";
-                                        default -> "PENDING";
-                                    };
-                                    itemsArr.addObject()
-                                            .put("itemId", irs.getString(1))
-                                            .put("recipientMasked", masked)
-                                            .put("amountPiastres", Long.toString(irs.getLong(2)))
-                                            .put("status", ist);
+            if (canSeePayroll) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT i.id, i.client_instruction_id, i.maker, i.current_revision, i.state, r.total, a.reference, a.book
+                        FROM payments.instruction i
+                        JOIN payments.instruction_revision r ON r.run = i.run AND r.instruction = i.id AND r.revision = i.current_revision
+                        LEFT JOIN accounts.account a ON a.run = r.run AND a.id = r.source
+                        WHERE i.run = ? AND i.kind = 'PAYROLL'
+                        ORDER BY i.created_at DESC LIMIT 10
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            UUID batchUuid = (UUID) rs.getObject(1);
+                            int rev = rs.getInt(4);
+                            String srcRef = rs.getString(7);
+                            String book = rs.getString(8);
+                            String srcMasked = srcRef != null ? "ACCT-****-" + srcRef.toUpperCase(Locale.ROOT) : "ACCT-****-CORP01";
+                            ObjectNode bn = batches.addObject()
+                                    .put("batchId", batchUuid.toString())
+                                    .put("clientInstructionId", rs.getString(2))
+                                    .put("idempotencyKey", "payroll-approve-" + batchUuid + "-rev" + rev)
+                                    .put("preparerActorId", rs.getObject(3).toString())
+                                    .putNull("approverActorId")
+                                    .put("revision", rev)
+                                    .put("status", mapBffPayrollStatus(rs.getString(5)))
+                                    .put("debitAccountId", "acct-corp-01")
+                                    .put("debitAccountMasked", srcMasked)
+                                    .put("creditAccountId", "acct-emp-01")
+                                    .put("amountPiastres", Long.toString(rs.getLong(6)))
+                                    .put("feesPiastres", "0")
+                                    .put("businessDate", now.businessDate().toString())
+                                    .put("division", book != null ? book : "CONV");
+                            ArrayNode itemsArr = bn.putArray("items");
+                            try (PreparedStatement ips = conn.prepareStatement("""
+                                    SELECT pi.item_key, pi.amount, pi.state, da.reference
+                                    FROM payments.payroll_item pi
+                                    JOIN payments.instruction_revision pir ON pir.run = pi.run AND pir.id = pi.revision
+                                    LEFT JOIN accounts.account da ON da.run = pi.run AND da.id = pi.destination
+                                    WHERE pi.run = ? AND pir.instruction = ? AND pir.revision = ?
+                                    ORDER BY pi.item_key
+                                    """)) {
+                                ips.setObject(1, actor.runId());
+                                ips.setObject(2, batchUuid);
+                                ips.setInt(3, rev);
+                                try (ResultSet irs = ips.executeQuery()) {
+                                    while (irs.next()) {
+                                        String destRef = irs.getString(4);
+                                        String masked = destRef != null ? "ACCT-****-" + destRef.toUpperCase(Locale.ROOT) : "ACCT-****-EMP";
+                                        String ist = switch (irs.getString(3)) {
+                                            case "POSTED" -> "SETTLED";
+                                            case "REJECTED", "FAILED", "CANCELLED" -> "REJECTED";
+                                            default -> "PENDING";
+                                        };
+                                        itemsArr.addObject()
+                                                .put("itemId", irs.getString(1))
+                                                .put("recipientMasked", masked)
+                                                .put("amountPiastres", Long.toString(irs.getLong(2)))
+                                                .put("status", ist);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT DISTINCT ON (a.id) a.subject, g.role, g.branch
-                    FROM organization.actor a
-                    JOIN organization.role_grant g ON g.run = a.run AND g.person = a.person AND g.revoked IS NULL AND g.effect = 'ALLOW'
-                    WHERE a.run = ? AND a.kind = 'HUMAN' AND a.status = 'ACTIVE'
-                    ORDER BY a.id, g.role
-                    LIMIT 25
-                    """)) {
+            try (PreparedStatement ps = conn.prepareStatement(canSeeStaffOps
+                    ? """
+                      SELECT application_id, applicant_name, ownership_summary, division, status, beneficial_owners_resolved, submitted_by_actor
+                      FROM integration.channel_application WHERE run = ? ORDER BY updated_at DESC LIMIT 20
+                      """
+                    : """
+                      SELECT application_id, applicant_name, ownership_summary, division, status, beneficial_owners_resolved, submitted_by_actor
+                      FROM integration.channel_application WHERE run = ? AND submitted_by_actor = ? ORDER BY updated_at DESC LIMIT 20
+                      """)) {
                 ps.setObject(1, actor.runId());
+                if (!canSeeStaffOps) ps.setObject(2, actor.actorId());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        UUID brUuid = (UUID) rs.getObject(3);
-                        String brLabel = brUuid == null
-                                ? "CONSOLIDATED"
-                                : (brUuid.toString().equals(seedInfo.path("branchBId").asText()) ? "BRANCH-B" : "BRANCH-A");
-                        employeesNode.addObject()
-                                .put("actorId", rs.getString(1))
-                                .put("role", rs.getString(2))
-                                .put("branchId", brLabel);
+                        applicationsNode.addObject()
+                                .put("applicationId", rs.getString(1))
+                                .put("applicantName", rs.getString(2))
+                                .put("ownershipSummary", rs.getString(3))
+                                .put("division", rs.getString(4))
+                                .put("status", rs.getString(5))
+                                .put("beneficialOwnersResolved", rs.getBoolean(6))
+                                .put("submittedByActorId", rs.getObject(7).toString());
+                    }
+                }
+            }
+            if (canSeeTills) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT id, branch_id, witness1, witness2, amount_piastres
+                        FROM integration.vault_custody_release WHERE run = ? ORDER BY created_at DESC LIMIT 20
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            vaultReleasesNode.addObject()
+                                    .put("id", rs.getObject(1).toString())
+                                    .put("branchId", rs.getString(2))
+                                    .put("witness1", rs.getString(3))
+                                    .put("witness2", rs.getString(4))
+                                    .put("amountPiastres", Long.toString(rs.getLong(5)));
+                        }
+                    }
+                }
+            }
+            if (canSeeStaffOps) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT DISTINCT ON (a.id) a.subject, g.role, g.branch
+                        FROM organization.actor a
+                        JOIN organization.role_grant g ON g.run = a.run AND g.person = a.person AND g.revoked IS NULL AND g.effect = 'ALLOW'
+                        WHERE a.run = ? AND a.kind = 'HUMAN' AND a.status = 'ACTIVE'
+                        ORDER BY a.id, g.role
+                        LIMIT 25
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            UUID brUuid = (UUID) rs.getObject(3);
+                            String brLabel = brUuid == null
+                                    ? "CONSOLIDATED"
+                                    : (brUuid.toString().equals(seedInfo.path("branchBId").asText()) ? "BRANCH-B" : "BRANCH-A");
+                            employeesNode.addObject()
+                                    .put("actorId", rs.getString(1))
+                                    .put("role", rs.getString(2))
+                                    .put("branchId", brLabel);
+                        }
                     }
                 }
             }
             long grossDebits = 0L;
             long grossCredits = 0L;
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT COALESCE(SUM(CASE WHEN side = 'DEBIT' THEN amount ELSE 0 END), 0),
-                           COALESCE(SUM(CASE WHEN side = 'CREDIT' THEN amount ELSE 0 END), 0)
-                    FROM ledger.line WHERE run = ?
-                    """)) {
-                ps.setObject(1, actor.runId());
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        grossDebits = rs.getLong(1);
-                        grossCredits = rs.getLong(2);
+            String signedDigest = "REDACTED";
+            if (canSeeStaffOps) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT COALESCE(SUM(CASE WHEN side = 'D' THEN amount ELSE 0 END), 0),
+                               COALESCE(SUM(CASE WHEN side = 'C' THEN amount ELSE 0 END), 0)
+                        FROM ledger.line WHERE run = ?
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            grossDebits = rs.getLong(1);
+                            grossCredits = rs.getLong(2);
+                        }
                     }
                 }
+                signedDigest = computeRunTrialBalanceDigest(conn, actor.runId());
             }
             ObjectNode closeSnap = root.putObject("closeSnapshot");
             closeSnap.put("periodId", seedInfo.path("periodId").asText(""));
@@ -1803,7 +2100,7 @@ final class InstitutionalOpsHandler {
             closeSnap.putNull("blockReasonAr");
             closeSnap.put("grossDebitsPiastres", Long.toString(grossDebits));
             closeSnap.put("grossCreditsPiastres", Long.toString(grossCredits));
-            closeSnap.put("signedDigest", computeRunTrialBalanceDigest(conn, actor.runId()));
+            closeSnap.put("signedDigest", signedDigest);
         }
         return root;
     }
@@ -1845,8 +2142,7 @@ final class InstitutionalOpsHandler {
                         b.put("solvencyStatus", rs.getString(11));
                         b.put("overallStatus", rs.getString(12));
                     } else {
-                        b.put("liquidAssetsPiastres", "0").put("lcrBps", 100_000).put("nsfrBps", 100_000)
-                                .put("totalEquityPiastres", "0").put("overallStatus", "NORMAL");
+                        populateExecutiveBookFallback(conn, runId, bk, b);
                     }
                 }
             }
@@ -1873,7 +2169,7 @@ final class InstitutionalOpsHandler {
         ArrayNode snaps = root.putArray("snapshots");
         try (PreparedStatement ps = conn.prepareStatement("""
                 SELECT id, period, as_of_date, cutoff, phase, version_no, snapshot_digest, published
-                FROM reporting.snapshot WHERE run = ? ORDER BY created_at DESC LIMIT 20
+                FROM reporting.snapshot WHERE run = ? AND published = true ORDER BY created_at DESC LIMIT 20
                 """)) {
             ps.setObject(1, runId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2128,8 +2424,91 @@ final class InstitutionalOpsHandler {
         return roles;
     }
 
-    private static boolean isNonPaymentActor(SessionStore.AuthenticatedActor actor) {
-        return NON_PAYMENT_EXEC_ROLES.stream().anyMatch(r -> actor.alias().toUpperCase(Locale.ROOT).contains(r));
+    private static boolean hasAnyRole(Set<String> callerRoles, Set<String> allowed) {
+        for (String r : callerRoles) {
+            if (allowed.contains(r)) return true;
+        }
+        return false;
+    }
+
+    private boolean isNonPaymentActor(Connection conn, SessionStore.AuthenticatedActor actor) throws SQLException {
+        return hasAnyRole(loadActivePersonRoles(conn, actor), NON_PAYMENT_ROLES);
+    }
+
+    private void requirePublishedSnapshotUnlessController(
+            Connection conn, SessionStore.AuthenticatedActor actor, UUID snapshotId, UUID corr) throws SQLException {
+        if (loadActivePersonRoles(conn, actor).contains("CONTROLLER")) return;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT published FROM reporting.snapshot WHERE run = ? AND id = ?")) {
+            ps.setObject(1, actor.runId());
+            ps.setObject(2, snapshotId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || !rs.getBoolean(1)) {
+                    throw new AccessDeniedException(AccessDenialCode.NO_ACTIVE_GRANT, corr, "snapshotId",
+                            "Unpublished snapshots are restricted to financial controllers before release.");
+                }
+            }
+        }
+    }
+
+    private void populateExecutiveBookFallback(Connection conn, UUID runId, String bookLabel, ObjectNode b) throws SQLException {
+        long liquidAssets = 0L;
+        long totalAssets = 0L;
+        long totalLiab = 0L;
+        long totalEquityBase = 0L;
+        long income = 0L;
+        long expense = 0L;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT g.code, g.class,
+                       COALESCE(SUM(CASE WHEN l.side = 'D' THEN l.amount ELSE 0 END), 0) AS deb,
+                       COALESCE(SUM(CASE WHEN l.side = 'C' THEN l.amount ELSE 0 END), 0) AS cred
+                FROM ledger.line l
+                JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book
+                WHERE l.run = ? AND (? = 'CONSOLIDATED' OR l.book = ?)
+                GROUP BY g.code, g.class
+                """)) {
+            ps.setObject(1, runId);
+            ps.setString(2, bookLabel);
+            ps.setString(3, bookLabel);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String code = rs.getString(1);
+                    String cls = rs.getString(2);
+                    long deb = rs.getLong(3);
+                    long cred = rs.getLong(4);
+                    switch (cls) {
+                        case "ASSET" -> {
+                            long net = deb - cred;
+                            totalAssets += net;
+                            if ("1010".equals(code) || "1020".equals(code) || "1100".equals(code) || "1110".equals(code)) {
+                                liquidAssets += net;
+                            }
+                        }
+                        case "CONTRA_ASSET" -> totalAssets -= (cred - deb);
+                        case "LIABILITY" -> totalLiab += (cred - deb);
+                        case "EQUITY" -> totalEquityBase += (cred - deb);
+                        case "INCOME" -> income += (cred - deb);
+                        case "EXPENSE" -> expense += (deb - cred);
+                    }
+                }
+            }
+        }
+        long equity = totalEquityBase + income - expense;
+        long outflows = Math.max(1L, totalLiab / 10L);
+        long lcrBps = totalLiab > 0L ? Math.min(100_000L, (liquidAssets * 10_000L) / outflows) : 100_000L;
+        long capBps = totalAssets > 0L ? (equity * 10_000L) / totalAssets : 10_000L;
+        b.put("liquidAssetsPiastres", Long.toString(liquidAssets))
+                .put("netCashOutflows30dPiastres", Long.toString(totalLiab > 0L ? outflows : 0L))
+                .put("lcrBps", lcrBps)
+                .put("nsfrBps", totalLiab > 0L ? 10_000L : 100_000L)
+                .put("maturityGap30dPiastres", Long.toString(liquidAssets - totalLiab))
+                .put("totalAssetsPiastres", Long.toString(totalAssets))
+                .put("totalLiabilitiesPiastres", Long.toString(totalLiab))
+                .put("totalEquityPiastres", Long.toString(equity))
+                .put("capitalRatioBps", capBps)
+                .put("liquidityStatus", lcrBps < 10_000L ? "BREACH" : "HEALTHY")
+                .put("solvencyStatus", equity <= 0L ? "NEGATIVE_EQUITY_INSOLVENT" : "SOLVENT")
+                .put("overallStatus", equity <= 0L ? "INSOLVENT_ESCALATED" : (lcrBps < 10_000L ? "LIQUIDITY_STRESS" : "NORMAL"));
     }
 
     private ArrayNode listCollateral(Connection conn, UUID runId) throws SQLException {
@@ -2208,12 +2587,17 @@ final class InstitutionalOpsHandler {
         return arr;
     }
 
-    private ArrayNode listSnapshots(Connection conn, UUID runId) throws SQLException {
+    private ArrayNode listSnapshots(Connection conn, UUID runId, boolean includeUnpublished) throws SQLException {
         ArrayNode arr = MAPPER.createArrayNode();
-        try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT id, period, as_of_date, phase, version_no, snapshot_digest, published
-                FROM reporting.snapshot WHERE run = ? ORDER BY created_at DESC
-                """)) {
+        try (PreparedStatement ps = conn.prepareStatement(includeUnpublished
+                ? """
+                  SELECT id, period, as_of_date, phase, version_no, snapshot_digest, published
+                  FROM reporting.snapshot WHERE run = ? ORDER BY created_at DESC
+                  """
+                : """
+                  SELECT id, period, as_of_date, phase, version_no, snapshot_digest, published
+                  FROM reporting.snapshot WHERE run = ? AND published = true ORDER BY created_at DESC
+                  """)) {
             ps.setObject(1, runId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
