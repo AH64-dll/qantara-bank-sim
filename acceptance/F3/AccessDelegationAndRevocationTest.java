@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Verifies F3 delegation narrowing, parent revocation cascading to child and grandchild grants,
  * explicit deny precedence, missing-scope/missing-limit denial, time boundaries,
- * and live Keycloak RS256 OIDC + cached session revocation recovery.
+ * and live Keycloak EdDSA (Ed25519) OIDC + cached session revocation recovery.
  */
 final class AccessDelegationAndRevocationTest {
 
@@ -275,7 +275,10 @@ final class AccessDelegationAndRevocationTest {
                     now.minusSeconds(60), now.plusSeconds(3600), owner, rev, UUID.randomUUID(), null)).id();
             conn.commit();
 
-            // 1. Both real Keycloak RS256 tokens for preparer resolve to the SAME personId.
+            // 1. Both real Keycloak EdDSA (Ed25519) tokens for preparer resolve to the SAME personId (zero RSA).
+            JsonNode prepHeader = AccessTestSupport.MAPPER.readTree(
+                    java.util.Base64.getUrlDecoder().decode(prep1Jwt.split("\\.")[0]));
+            assertEquals("EdDSA", prepHeader.path("alg").asText());
             ScopedPrincipal p1 = access.authenticateBearerToken(conn, run, "Bearer " + prep1Jwt, verifier, now, UUID.randomUUID());
             ScopedPrincipal p2 = access.authenticateBearerToken(conn, run, "Bearer " + prep2Jwt, verifier, now, UUID.randomUUID());
             assertEquals(prepPerson, p1.personId());

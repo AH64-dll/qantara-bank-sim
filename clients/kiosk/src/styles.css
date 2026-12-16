@@ -11,3 +11,8 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 1rem;
 }
+
+.kiosk-shell .card {
+  border-block-start: 4px solid var(--gold-500);
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAF8F3 100%);
+}

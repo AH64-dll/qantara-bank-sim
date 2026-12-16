@@ -1,9 +1,9 @@
 package bank.bootstrap;
 
+import bank.access.OidcTokenVerifier;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
-import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -11,10 +11,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.PublicKey;
-import java.security.Signature;
-import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -22,14 +18,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
- * Cryptographic OIDC JWT verifier and PKCE authorization-code client targeting a loopback Keycloak issuer.
- * Never trusts unsigned tokens, wrong issuers, or disallowed client IDs.
+ * Cryptographic OIDC JWT verifier and PKCE authorization-code client targeting Keycloak.
+ * Enforces EdDSA (Ed25519) / ES256 / ES384 by default and rejects RS256 unless
+ * {@code BANK_ALLOW_LEGACY_RSA_JWT=true}. Never trusts unsigned tokens, wrong issuers,
+ * non-Bearer token types, or disallowed client IDs.
  */
 public final class KeycloakVerifier {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> ALLOWED_CLIENTS = Set.of("bank-web", "bank-ops", "bank-audit", "bank-kiosk", "bank-worker");
+    private static final String IPV4_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+    private static final Pattern PRIVATE_IPV4 = Pattern.compile(
+            "^(?:10\\." + IPV4_OCTET + "|192\\.168|172\\.(?:1[6-9]|2[0-9]|3[0-1]))\\."
+                    + IPV4_OCTET + "\\." + IPV4_OCTET + "$");
 
     public record VerifiedToken(String subject, String clientId, Instant expiresAt, String preferredUsername) {}
 
@@ -39,11 +42,12 @@ public final class KeycloakVerifier {
 
     private final String issuer;
     private final String internalIssuer;
+    private final boolean allowLegacyRsa;
     private final URI jwksUri;
     private final URI tokenUri;
     private final URI authUri;
     private final HttpClient http;
-    private final Map<String, PublicKey> jwksCache = new ConcurrentHashMap<>();
+    private final Map<String, OidcTokenVerifier.JwkEntry> jwksCache = new ConcurrentHashMap<>();
     private volatile Instant lastRefresh = Instant.EPOCH;
 
     public KeycloakVerifier(String issuer) {
@@ -51,6 +55,14 @@ public final class KeycloakVerifier {
     }
 
     public KeycloakVerifier(String issuer, String internalIssuer) {
+        this(
+                issuer,
+                internalIssuer,
+                "true".equalsIgnoreCase(System.getenv().getOrDefault("BANK_ALLOW_LEGACY_RSA_JWT", "false")));
+    }
+
+    public KeycloakVerifier(String issuer, String internalIssuer, boolean allowLegacyRsa) {
+        this.allowLegacyRsa = allowLegacyRsa;
         this.issuer = Objects.requireNonNull(issuer, "issuer").replaceAll("/+$", "");
         URI parsed = URI.create(this.issuer);
         if (!"https".equals(parsed.getScheme())
@@ -82,9 +94,7 @@ public final class KeycloakVerifier {
                 || host.endsWith(".local")
                 || host.endsWith(".internal")
                 || host.endsWith(".svc")
-                || host.startsWith("10.")
-                || host.startsWith("192.168.")
-                || host.matches("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*$");
+                || PRIVATE_IPV4.matcher(host).matches();
     }
 
     public String issuer() { return issuer; }
@@ -172,7 +182,7 @@ public final class KeycloakVerifier {
         if (jwt == null || jwt.isBlank()) {
             throw new AuthException("Missing bearer token");
         }
-        String[] parts = jwt.split("\\.");
+        String[] parts = jwt.split("\\.", -1);
         if (parts.length != 3) {
             throw new AuthException("Malformed JWT");
         }
@@ -183,17 +193,15 @@ public final class KeycloakVerifier {
 
             String alg = header.path("alg").asText("");
             String kid = header.path("kid").asText("");
-            if (!"RS256".equals(alg) || kid.isBlank()) {
+            if (!OidcTokenVerifier.isSupportedAlg(alg, allowLegacyRsa) || kid.isBlank()) {
                 throw new AuthException("Unsupported JWT algorithm or missing kid");
             }
-            PublicKey key = resolveKey(kid);
-            if (key == null) {
-                throw new AuthException("Unknown signing key");
+            OidcTokenVerifier.JwkEntry entry = resolveKey(kid);
+            if (entry == null || !OidcTokenVerifier.matchesKeyType(alg, entry, allowLegacyRsa)) {
+                throw new AuthException("Unknown or mismatched signing key");
             }
-            Signature sig = Signature.getInstance("SHA256withRSA");
-            sig.initVerify(key);
-            sig.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
-            if (!sig.verify(sigBytes)) {
+            byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
+            if (!OidcTokenVerifier.verifySignature(alg, entry.key(), signingInput, sigBytes, allowLegacyRsa)) {
                 throw new AuthException("Invalid JWT signature");
             }
 
@@ -201,7 +209,7 @@ public final class KeycloakVerifier {
                 throw new AuthException("JWT issuer mismatch");
             }
             String typ = claims.path("typ").asText("");
-            if (!typ.isBlank() && !"Bearer".equalsIgnoreCase(typ)) {
+            if (!"Bearer".equalsIgnoreCase(typ)) {
                 throw new AuthException("Invalid JWT token type");
             }
             Instant now = Instant.now();
@@ -217,6 +225,9 @@ public final class KeycloakVerifier {
             if (!ALLOWED_CLIENTS.contains(azp)) {
                 throw new AuthException("Disallowed OIDC client");
             }
+            if (!OidcTokenVerifier.hasExpectedAudience(claims, azp)) {
+                throw new AuthException("Invalid JWT audience");
+            }
             String sub = claims.path("sub").asText("");
             if (sub.isBlank()) {
                 throw new AuthException("Missing JWT subject");
@@ -230,8 +241,8 @@ public final class KeycloakVerifier {
         }
     }
 
-    private PublicKey resolveKey(String kid) {
-        PublicKey cached = jwksCache.get(kid);
+    private OidcTokenVerifier.JwkEntry resolveKey(String kid) {
+        OidcTokenVerifier.JwkEntry cached = jwksCache.get(kid);
         if (cached != null) return cached;
         refreshJwks();
         return jwksCache.get(kid);
@@ -249,19 +260,14 @@ public final class KeycloakVerifier {
                 throw new AuthException("Unable to load Keycloak JWKS");
             }
             JsonNode root = MAPPER.readTree(resp.body());
-            Map<String, PublicKey> fresh = new ConcurrentHashMap<>();
+            Map<String, OidcTokenVerifier.JwkEntry> fresh = new ConcurrentHashMap<>();
             for (JsonNode k : root.path("keys")) {
-                if (!"RSA".equals(k.path("kty").asText("")) || !"sig".equals(k.path("use").asText("sig"))) {
-                    continue;
-                }
                 String kid = k.path("kid").asText("");
-                String n = k.path("n").asText("");
-                String e = k.path("e").asText("");
-                if (kid.isBlank() || n.isBlank() || e.isBlank()) continue;
-                BigInteger mod = new BigInteger(1, Base64.getUrlDecoder().decode(n));
-                BigInteger exp = new BigInteger(1, Base64.getUrlDecoder().decode(e));
-                PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(mod, exp));
-                fresh.put(kid, pub);
+                if (kid.isBlank()) continue;
+                OidcTokenVerifier.JwkEntry entry = OidcTokenVerifier.parseJwkEntry(k, allowLegacyRsa);
+                if (entry != null) {
+                    fresh.put(kid, entry);
+                }
             }
             if (!fresh.isEmpty()) {
                 jwksCache.keySet().retainAll(fresh.keySet());

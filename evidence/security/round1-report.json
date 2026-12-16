@@ -1,0 +1,20 @@
+{
+  "round": 1,
+  "reviewer": "self-automated",
+  "timestampUtc": "2026-12-16T14:19:02.326413+00:00",
+  "pqcTls": {
+    "protocol": "TLSv1.3",
+    "keyExchange": "X25519MLKEM768",
+    "certificateSig": "Ed25519",
+    "tls12Rejected": true,
+    "zeroRsa": true
+  },
+  "checks": [
+    "go test -race -v ./deploy/private/tlsgateway/...",
+    "openssl s_client -tls1_3 -groups X25519MLKEM768",
+    "openssl s_client -tls1_2 refused",
+    "curl HTTPS security headers (HSTS/nosniff/DENY/no-referrer/Permissions-Policy)",
+    "./gradlew test --tests bank.bootstrap.SecurityHardeningTest"
+  ],
+  "status": "PASS"
+}

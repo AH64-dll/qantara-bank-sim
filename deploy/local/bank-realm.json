@@ -5,6 +5,7 @@
   "registrationAllowed": false,
   "resetPasswordAllowed": false,
   "accessTokenLifespan": 300,
+  "defaultSignatureAlgorithm": "EdDSA",
   "internationalizationEnabled": true,
   "supportedLocales": ["en", "ar"],
   "defaultLocale": "en"

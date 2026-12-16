@@ -19,6 +19,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT_DIR / "identity"))
+from configure_pqc_realm import ensure_eddsa_signing  # noqa: E402
+
 
 def parse_issuer(issuer: str) -> tuple[str, str]:
     parsed = urllib.parse.urlparse(issuer)
@@ -140,7 +144,9 @@ def main() -> None:
 
     base_url, realm = parse_issuer(args.issuer)
     admin_password = read_admin_password(Path(args.env_file))
-    token_box = [get_admin_token(base_url, admin_password)]
+    tok = get_admin_token(base_url, admin_password)
+    ensure_eddsa_signing(base_url, realm, tok)
+    token_box = [tok]
     lock = threading.Lock()
 
     specs: list[tuple[str, int, str, str, str]] = []

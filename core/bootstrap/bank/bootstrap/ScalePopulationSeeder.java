@@ -577,11 +577,8 @@ public final class ScalePopulationSeeder {
                 .put("passiveAccountId", passive.accountId().toString())
                 .put("passiveAccountRef", passive.accountRef());
 
-        Files.createDirectories(outFile.toAbsolutePath().getParent());
-        MAPPER.writerWithDefaultPrettyPrinter().writeValue(outFile.toFile(), manifest);
-        try {
-            Files.setPosixFilePermissions(outFile, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignored) {}
+        byte[] manifestBytes = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
+        CloseSigner.writePrivateFile0600(outFile, manifestBytes);
 
         System.out.println("SCALE_SEED_OK run=" + runId + " branches=" + totalBranchesDb
                 + " accounts=" + totalAccountsDb + " activeKc=" + activeCustJson.size()

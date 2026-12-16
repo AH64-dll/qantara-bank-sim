@@ -96,7 +96,7 @@ public final class AccessService {
     }
 
     /**
-     * Verifies a Keycloak RS256 bearer token and resolves its subject against live PostgreSQL tables.
+     * Verifies a Keycloak EdDSA/ES256/ES384 bearer token and resolves its subject against live PostgreSQL tables.
      */
     public ScopedPrincipal authenticateBearerToken(
             Connection conn,

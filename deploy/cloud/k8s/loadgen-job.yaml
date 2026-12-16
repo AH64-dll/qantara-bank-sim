@@ -13,11 +13,19 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: bankload
           image: localhost/qantara-bank-loadgen:r1
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           args:
-            - --base-url=http://qantara-bank-server.qantara-bank-sim.svc
+            - --base-url=https://qantara-bank-server.qantara-bank-sim.svc
             - --rate=250
             - --duration=60m
             - --concurrency=2000

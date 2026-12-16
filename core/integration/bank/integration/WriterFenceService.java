@@ -60,59 +60,91 @@ public final class WriterFenceService {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
     }
 
+    /** Acquire the initial lease or promote only an inactive, expired, or self-held lease. */
+    public Lease acquireExclusive(UUID runId, String writerId, Duration ttl, String reason) throws SQLException {
+        return acquireInternal(runId, writerId, ttl, reason, false);
+    }
+
     /** Acquire the initial lease or atomically promote a replacement writer with fencing_token + 1. */
     public Lease acquireOrPromote(UUID runId, String writerId, Duration ttl, String reason) throws SQLException {
+        return acquireInternal(runId, writerId, ttl, reason, true);
+    }
+
+    private Lease acquireInternal(UUID runId, String writerId, Duration ttl, String reason, boolean forcePromote)
+            throws SQLException {
         Objects.requireNonNull(runId, "runId");
         if (writerId == null || writerId.isBlank()) throw new IllegalArgumentException("writerId required");
         Objects.requireNonNull(ttl, "ttl");
+        long ttlMs = Math.max(1000L, ttl.toMillis());
         String note = reason != null ? reason : "acquire";
 
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                Timestamp expiresTs = Timestamp.from(Instant.now().plus(ttl));
-                long token;
-                String action;
-                try (PreparedStatement sel = conn.prepareStatement(
-                        "SELECT fencing_token FROM integration.writer_lease WHERE run = ? FOR UPDATE")) {
-                    sel.setObject(1, runId);
-                    try (ResultSet rs = sel.executeQuery()) {
-                        if (!rs.next()) {
-                            token = 1L;
-                            action = "ACQUIRE";
-                            try (PreparedStatement ins = conn.prepareStatement("""
-                                    INSERT INTO integration.writer_lease
-                                        (run, writer_id, fencing_token, state, acquired_at, heartbeat_at, expires_at, metadata_json)
-                                    VALUES (?, ?, ?, 'ACTIVE', now(), now(), ?, '{}'::jsonb)
-                                    """)) {
-                                ins.setObject(1, runId);
-                                ins.setString(2, writerId);
-                                ins.setLong(3, token);
-                                ins.setTimestamp(4, expiresTs);
-                                ins.executeUpdate();
-                            }
-                        } else {
-                            token = rs.getLong(1) + 1L;
-                            action = "PROMOTE";
-                            try (PreparedStatement upd = conn.prepareStatement("""
-                                    UPDATE integration.writer_lease
-                                    SET writer_id = ?, fencing_token = ?, state = 'ACTIVE',
-                                        acquired_at = now(), heartbeat_at = now(), expires_at = ?
-                                    WHERE run = ?
-                                    """)) {
-                                upd.setString(1, writerId);
-                                upd.setLong(2, token);
-                                upd.setTimestamp(3, expiresTs);
-                                upd.setObject(4, runId);
-                                upd.executeUpdate();
+                long token = 0L;
+                String action = null;
+                for (int attempt = 0; attempt < 2 && action == null; attempt++) {
+                    try (PreparedStatement sel = conn.prepareStatement(
+                            "SELECT writer_id, fencing_token, state, (expires_at > now()) "
+                                    + "FROM integration.writer_lease WHERE run = ? FOR UPDATE")) {
+                        sel.setObject(1, runId);
+                        try (ResultSet rs = sel.executeQuery()) {
+                            if (!rs.next()) {
+                                try (PreparedStatement ins = conn.prepareStatement("""
+                                        INSERT INTO integration.writer_lease
+                                            (run, writer_id, fencing_token, state, acquired_at, heartbeat_at, expires_at, metadata_json)
+                                        VALUES (?, ?, 1, 'ACTIVE', now(), now(), now() + (? * interval '1 millisecond'), '{}'::jsonb)
+                                        ON CONFLICT (run) DO NOTHING
+                                        """)) {
+                                    ins.setObject(1, runId);
+                                    ins.setString(2, writerId);
+                                    ins.setLong(3, ttlMs);
+                                    if (ins.executeUpdate() == 1) {
+                                        token = 1L;
+                                        action = "ACQUIRE";
+                                    }
+                                }
+                            } else {
+                                String existingWriter = rs.getString(1);
+                                long existingToken = rs.getLong(2);
+                                String existingState = rs.getString(3);
+                                boolean unexpired = rs.getBoolean(4);
+                                if (!forcePromote && "ACTIVE".equals(existingState)
+                                        && unexpired && !existingWriter.equals(writerId)) {
+                                    conn.rollback();
+                                    String msg = "Active unexpired lease held by " + existingWriter
+                                            + " token=" + existingToken;
+                                    recordRejectSeparate(runId, writerId, existingToken, msg);
+                                    throw new WriterFencedException(runId, writerId, existingToken, msg);
+                                }
+                                token = existingToken + 1L;
+                                action = "PROMOTE";
+                                try (PreparedStatement upd = conn.prepareStatement("""
+                                        UPDATE integration.writer_lease
+                                        SET writer_id = ?, fencing_token = ?, state = 'ACTIVE',
+                                            acquired_at = now(), heartbeat_at = now(),
+                                            expires_at = now() + (? * interval '1 millisecond')
+                                        WHERE run = ?
+                                        """)) {
+                                    upd.setString(1, writerId);
+                                    upd.setLong(2, token);
+                                    upd.setLong(3, ttlMs);
+                                    upd.setObject(4, runId);
+                                    upd.executeUpdate();
+                                }
                             }
                         }
                     }
+                }
+                if (action == null) {
+                    throw new SQLException("Concurrent writer lease initialization retry exhausted for run " + runId);
                 }
                 insertAudit(conn, runId, writerId, token, action, note);
                 Lease lease = readLease(conn, runId).orElseThrow();
                 conn.commit();
                 return lease;
+            } catch (WriterFencedException wfe) {
+                throw wfe;
             } catch (SQLException | RuntimeException ex) {
                 conn.rollback();
                 throw ex;
@@ -122,16 +154,17 @@ public final class WriterFenceService {
 
     public boolean renew(UUID runId, String writerId, long fencingToken, Duration ttl) throws SQLException {
         Objects.requireNonNull(runId, "runId");
+        long ttlMs = Math.max(1000L, ttl.toMillis());
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
                 int updated;
                 try (PreparedStatement ps = conn.prepareStatement("""
                         UPDATE integration.writer_lease
-                        SET heartbeat_at = now(), expires_at = ?
-                        WHERE run = ? AND writer_id = ? AND fencing_token = ? AND state = 'ACTIVE'
+                        SET heartbeat_at = now(), expires_at = now() + (? * interval '1 millisecond')
+                        WHERE run = ? AND writer_id = ? AND fencing_token = ? AND state = 'ACTIVE' AND expires_at > now()
                         """)) {
-                    ps.setTimestamp(1, Timestamp.from(Instant.now().plus(ttl)));
+                    ps.setLong(1, ttlMs);
                     ps.setObject(2, runId);
                     ps.setString(3, writerId);
                     ps.setLong(4, fencingToken);
@@ -154,34 +187,65 @@ public final class WriterFenceService {
     public void assertActiveWriter(UUID runId, String expectedWriterId, long expectedToken) throws SQLException {
         Objects.requireNonNull(runId, "runId");
         try (Connection conn = dataSource.getConnection()) {
-            Optional<Lease> current = readLease(conn, runId);
-            if (expectedWriterId == null || expectedWriterId.isBlank()) {
-                if (current.isPresent()) {
-                    Lease l = current.get();
-                    recordReject(conn, runId, "unleased-writer", 0L,
-                            "Run has writer lease token=" + l.fencingToken() + " state=" + l.state());
-                    throw new WriterFencedException(runId, "unleased-writer", l.fencingToken(),
-                            "Unleased writer rejected on fenced run");
-                }
-                return;
-            }
-            if (current.isEmpty()) {
-                recordReject(conn, runId, expectedWriterId, expectedToken, "Lease missing");
-                throw new WriterFencedException(runId, expectedWriterId, expectedToken,
-                        "Writer lease missing for run " + runId);
-            }
-            Lease lease = current.get();
-            if (!"ACTIVE".equals(lease.state())
-                    || !expectedWriterId.equals(lease.writerId())
-                    || lease.fencingToken() != expectedToken
-                    || !lease.expiresAt().isAfter(Instant.now())) {
-                String msg = "Writer " + expectedWriterId + " token=" + expectedToken
-                        + " fenced by current holder=" + lease.writerId()
-                        + " token=" + lease.fencingToken() + " state=" + lease.state();
-                recordReject(conn, runId, expectedWriterId, expectedToken, msg);
-                throw new WriterFencedException(runId, expectedWriterId, expectedToken, msg);
-            }
+            assertActiveOnConnection(conn, conn, runId, expectedWriterId, expectedToken, false);
         }
+    }
+
+    /**
+     * Enforces single-writer authorization inside an open SQL transaction using {@code FOR SHARE}
+     * so concurrent lease promotions block until this transaction commits or rolls back.
+     */
+    public void assertActiveWriterInTx(Connection tx, UUID runId, String expectedWriterId, long expectedToken)
+            throws SQLException {
+        Objects.requireNonNull(tx, "tx");
+        Objects.requireNonNull(runId, "runId");
+        assertActiveOnConnection(tx, null, runId, expectedWriterId, expectedToken, true);
+    }
+
+    private void assertActiveOnConnection(
+            Connection queryConn,
+            Connection inlineAuditConn,
+            UUID runId,
+            String expectedWriterId,
+            long expectedToken,
+            boolean forShare) throws SQLException {
+        Optional<LeaseStatus> current = readLeaseStatus(queryConn, runId, forShare);
+        if (expectedWriterId == null || expectedWriterId.isBlank()) {
+            if (current.isPresent()) {
+                Lease l = current.get().lease();
+                String msg = "Run has writer lease token=" + l.fencingToken() + " state=" + l.state();
+                if (inlineAuditConn != null) recordReject(inlineAuditConn, runId, "unleased-writer", 0L, msg);
+                else recordRejectSeparate(runId, "unleased-writer", 0L, msg);
+                throw new WriterFencedException(runId, "unleased-writer", l.fencingToken(),
+                        "Unleased writer rejected on fenced run");
+            }
+            return;
+        }
+        if (current.isEmpty()) {
+            if (inlineAuditConn != null) recordReject(inlineAuditConn, runId, expectedWriterId, expectedToken, "Lease missing");
+            else recordRejectSeparate(runId, expectedWriterId, expectedToken, "Lease missing");
+            throw new WriterFencedException(runId, expectedWriterId, expectedToken,
+                    "Writer lease missing for run " + runId);
+        }
+        Lease lease = current.get().lease();
+        boolean unexpired = current.get().unexpired();
+        if (!"ACTIVE".equals(lease.state())
+                || !expectedWriterId.equals(lease.writerId())
+                || lease.fencingToken() != expectedToken
+                || !unexpired) {
+            String msg = "Writer " + expectedWriterId + " token=" + expectedToken
+                    + " fenced by current holder=" + lease.writerId()
+                    + " token=" + lease.fencingToken() + " state=" + lease.state();
+            if (inlineAuditConn != null) recordReject(inlineAuditConn, runId, expectedWriterId, expectedToken, msg);
+            else recordRejectSeparate(runId, expectedWriterId, expectedToken, msg);
+            throw new WriterFencedException(runId, expectedWriterId, expectedToken, msg);
+        }
+    }
+
+    private void recordRejectSeparate(UUID runId, String writerId, long token, String reason) {
+        try (Connection auditConn = dataSource.getConnection()) {
+            recordReject(auditConn, runId, writerId, token, reason);
+        } catch (SQLException ignored) {}
     }
 
     public long drain(UUID runId, String reason) throws SQLException {
@@ -245,10 +309,26 @@ public final class WriterFenceService {
         }
     }
 
+    /** Evaluates lease activity and expiration strictly against PostgreSQL {@code now()}. */
+    public boolean isLeaseActive(UUID runId, String expectedWriterId, long expectedToken) throws SQLException {
+        Objects.requireNonNull(runId, "runId");
+        if (expectedWriterId == null || expectedWriterId.isBlank()) return false;
+        try (Connection conn = dataSource.getConnection()) {
+            Optional<LeaseStatus> current = readLeaseStatus(conn, runId, false);
+            if (current.isEmpty()) return false;
+            Lease lease = current.get().lease();
+            return "ACTIVE".equals(lease.state())
+                    && expectedWriterId.equals(lease.writerId())
+                    && lease.fencingToken() == expectedToken
+                    && current.get().unexpired();
+        }
+    }
+
     public ObjectNode captureSnapshotManifest(UUID runId, String manifestId) throws SQLException {
         Objects.requireNonNull(runId, "runId");
         if (manifestId == null || manifestId.isBlank()) throw new IllegalArgumentException("manifestId required");
         try (Connection conn = dataSource.getConnection()) {
+            conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             conn.setAutoCommit(false);
             try {
                 long token = readLease(conn, runId).map(Lease::fencingToken).orElse(0L);
@@ -348,25 +428,33 @@ public final class WriterFenceService {
         }
     }
 
-    private Optional<Lease> readLease(Connection conn, UUID runId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT writer_id, fencing_token, state, acquired_at, heartbeat_at, expires_at
+    private record LeaseStatus(Lease lease, boolean unexpired) {}
+
+    private Optional<LeaseStatus> readLeaseStatus(Connection conn, UUID runId, boolean forShare) throws SQLException {
+        String sql = """
+                SELECT writer_id, fencing_token, state, acquired_at, heartbeat_at, expires_at, (expires_at > now())
                 FROM integration.writer_lease
                 WHERE run = ?
-                """)) {
+                """ + (forShare ? "FOR SHARE" : "");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setObject(1, runId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
-                return Optional.of(new Lease(
+                Lease lease = new Lease(
                         runId,
                         rs.getString(1),
                         rs.getLong(2),
                         rs.getString(3),
                         rs.getTimestamp(4).toInstant(),
                         rs.getTimestamp(5).toInstant(),
-                        rs.getTimestamp(6).toInstant()));
+                        rs.getTimestamp(6).toInstant());
+                return Optional.of(new LeaseStatus(lease, rs.getBoolean(7)));
             }
         }
+    }
+
+    private Optional<Lease> readLease(Connection conn, UUID runId) throws SQLException {
+        return readLeaseStatus(conn, runId, false).map(LeaseStatus::lease);
     }
 
     private void recordReject(Connection conn, UUID runId, String writerId, long token, String reason) {

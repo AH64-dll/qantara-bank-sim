@@ -3,6 +3,7 @@ import { sumPiastres } from "@shared/money.js";
 import { useP3 } from "../P3Context.js";
 import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api, type P3Receipt } from "../p3api.js";
+import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
 import { AmountInput, Bidi, Money, ReceiptPanel, StatusChip } from "../P3Shell.js";
 
 export function PersonalBankingApp() {
@@ -21,14 +22,23 @@ export function PersonalBankingApp() {
 
   if (!session) {
     return (
-      <section className="card" data-testid="personal-signin-prompt">
-        <h2 className="card__title">{t("s01.signInHeading")}</h2>
-        <div className="cluster">
-          <button type="button" className="btn btn--primary" onClick={() => void signInAs("emp-01")} data-testid="personal-signin-emp01">
-            {locale === "ar" ? "دخول العميل/الموظف (emp-01)" : "Sign in as Personal Customer (emp-01)"}
-          </button>
-        </div>
-      </section>
+      <div className="stack-md">
+        <ChannelGuideBanner
+          titleKey="guide.personal.title"
+          summaryKey="guide.personal.summary"
+          stepKeys={["guide.personal.s1", "guide.personal.s2", "guide.personal.s3"]}
+          testId="personal-guide-banner"
+        />
+        <section className="card" data-testid="personal-signin-prompt">
+          <h2 className="card__title">{t("s01.signInHeading")}</h2>
+          <SectionIntro textKey="guide.personal.summary" />
+          <div className="cluster">
+            <button type="button" className="btn btn--primary" onClick={() => void signInAs("emp-01")} data-testid="personal-signin-emp01">
+              {locale === "ar" ? "دخول العميل/الموظف (emp-01)" : "Sign in as Personal Customer (emp-01)"}
+            </button>
+          </div>
+        </section>
+      </div>
     );
   }
 
@@ -156,9 +166,25 @@ export function PersonalBankingApp() {
 
   return (
     <div className="stack-md" data-testid="personal-banking-app">
+      <ChannelGuideBanner
+        titleKey="guide.personal.title"
+        summaryKey="guide.personal.summary"
+        stepKeys={["guide.personal.s1", "guide.personal.s2", "guide.personal.s3"]}
+        testId="personal-guide-banner"
+      />
+      <SectionJumpBar
+        items={[
+          { href: "#r02-heading", label: t("guide.personal.jumpR02") },
+          { href: "#r06-heading", label: t("guide.personal.jumpR06") },
+          { href: "#r03-heading", label: t("guide.personal.jumpR03") },
+          { href: "#r04-heading", label: t("guide.personal.jumpR04") },
+          { href: "#r01-heading", label: t("guide.personal.jumpR01") }
+        ]}
+        testId="personal-jump-bar"
+      />
       {actionAlert && (
         <div role="alert" className="alert alert--info" data-testid="personal-action-alert">
-          <Bidi>{actionAlert}</Bidi>
+          {actionAlert}
         </div>
       )}
 
@@ -170,6 +196,7 @@ export function PersonalBankingApp() {
               <h2 id="r02-heading" className="card__title">
                 {t("r02.title")}
               </h2>
+              <SectionIntro textKey="guide.personal.r02Intro" />
               <div>
                 <strong>{locale === "ar" ? empAccount.labelAr : empAccount.labelEn}</strong> ·{" "}
                 <Bidi mono>{`${empAccount.maskedId} · ${empAccount.division}`}</Bidi>
@@ -257,6 +284,7 @@ export function PersonalBankingApp() {
         <h2 id="r06-heading" className="card__title">
           {t("r06.title")}
         </h2>
+        <SectionIntro textKey="guide.personal.r06Intro" />
         <div className="grid-2">
           {convLoan && (
             <article className="metric-box" data-testid="r06-conv-panel">
@@ -367,6 +395,7 @@ export function PersonalBankingApp() {
         <h2 id="r03-heading" className="card__title">
           {t("r03.title")}
         </h2>
+        <SectionIntro textKey="guide.personal.r03Intro" />
         <div className="grid-2">
           <div className="field">
             <label className="field__label" htmlFor="r03-dest">
@@ -415,6 +444,7 @@ export function PersonalBankingApp() {
           <h2 id="r04-heading" className="card__title">
             {t("r04.title")}
           </h2>
+          <SectionIntro textKey="guide.personal.r04Intro" />
           {(overview?.bills ?? []).map((bill) => (
             <div key={bill.billId} className="metric-box">
               <div className="card__header">
@@ -446,6 +476,7 @@ export function PersonalBankingApp() {
           <h2 id="r05-heading" className="card__title">
             {t("r05.title")}
           </h2>
+          <SectionIntro textKey="guide.personal.r05Intro" />
           {overview?.card && (
             <div className="stack-sm">
               <div>
@@ -488,6 +519,7 @@ export function PersonalBankingApp() {
           <h2 id="r01-heading" className="card__title">
             {t("r01.title")}
           </h2>
+          <SectionIntro textKey="guide.personal.r01Intro" />
           <div className="field">
             <label className="field__label" htmlFor="r01-div">
               {t("w02.division")}
@@ -521,6 +553,7 @@ export function PersonalBankingApp() {
           <h2 id="r07-heading" className="card__title">
             {t("r07.title")}
           </h2>
+          <SectionIntro textKey="guide.personal.r07Intro" />
           <div className="field">
             <label className="field__label" htmlFor="r07-subject">
               {t("r07.subject")}

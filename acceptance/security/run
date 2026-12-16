@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
+if [[ -z "${JAVA_HOME:-}" ]]; then
+  for path in /usr/lib/jvm/java-21* "$HOME"/tools/jdk-21* "$HOME"/jdks/jdk-21*; do
+    if [[ -x "$path/bin/javac" ]]; then export JAVA_HOME="$path"; break; fi
+  done
+fi
+if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+
+for tool in go openssl curl python3 javac; do
+  command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 2; }
+done
+javac -version 2>&1 | grep -q '^javac 21\.' || { echo "Expected JDK 21 in PATH ($JAVA_HOME)" >&2; exit 2; }
+
+TMP_DIR="$(mktemp -d)"
+UPSTREAM_PID=""
+TLS_PID=""
+cleanup() {
+  [[ -n "$TLS_PID" ]] && kill "$TLS_PID" 2>/dev/null || true
+  [[ -n "$UPSTREAM_PID" ]] && kill "$UPSTREAM_PID" 2>/dev/null || true
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+echo "=== Round 1 (1/3): Go Hybrid PQC TLS Gateway race tests ==="
+go test -race -v ./deploy/private/tlsgateway/...
+
+echo "=== Round 1 (2/3): Live OpenSSL 3.5 X25519MLKEM768 + Ed25519 TLS 1.3 handshake ==="
+go build -o "$TMP_DIR/tlsgateway" ./deploy/private/tlsgateway
+
+UP_PORT_FILE="$TMP_DIR/upstream.port"
+python3 - "$UP_PORT_FILE" <<'PY' &
+import http.server, json, sys
+from pathlib import Path
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"status": "ok", "simulation": True, "policy": "ORG-1"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, fmt, *args):
+        return
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+Path(sys.argv[1]).write_text(str(srv.server_address[1]), encoding="utf-8")
+srv.serve_forever()
+PY
+UPSTREAM_PID=$!
+
+for _ in $(seq 1 50); do
+  [[ -s "$UP_PORT_FILE" ]] && break
+  sleep 0.1
+done
+UP_PORT="$(cat "$UP_PORT_FILE")"
+
+CERT_DIR="$TMP_DIR/certs"
+TLS_PORT_FILE="$TMP_DIR/tls.port"
+"$TMP_DIR/tlsgateway" \
+  --listen "127.0.0.1:0" \
+  --upstream "http://127.0.0.1:${UP_PORT}" \
+  --cert-dir "$CERT_DIR" \
+  --port-file "$TLS_PORT_FILE" >"$TMP_DIR/tls.log" 2>&1 &
+TLS_PID=$!
+
+for _ in $(seq 1 50); do
+  [[ -s "$TLS_PORT_FILE" ]] && break
+  sleep 0.1
+done
+TLS_PORT="$(cat "$TLS_PORT_FILE")"
+
+OPENSSL_OUT="$(echo "Q" | openssl s_client \
+  -connect "127.0.0.1:${TLS_PORT}" \
+  -tls1_3 \
+  -groups X25519MLKEM768 \
+  -CAfile "${CERT_DIR}/ca.crt" \
+  -verify_return_error 2>&1)"
+
+echo "$OPENSSL_OUT" | grep -q "TLSv1.3" || { echo "Expected TLSv1.3 in OpenSSL output" >&2; echo "$OPENSSL_OUT" >&2; exit 1; }
+echo "$OPENSSL_OUT" | grep -q "X25519MLKEM768" || { echo "Expected X25519MLKEM768 PQC group in OpenSSL output" >&2; echo "$OPENSSL_OUT" >&2; exit 1; }
+echo "$OPENSSL_OUT" | grep -q "Ed25519" || { echo "Expected Ed25519 peer signature in OpenSSL output" >&2; echo "$OPENSSL_OUT" >&2; exit 1; }
+echo "$OPENSSL_OUT" | grep -q "Verify return code: 0 (ok)" || { echo "Expected verified CA chain" >&2; echo "$OPENSSL_OUT" >&2; exit 1; }
+if echo "$OPENSSL_OUT" | grep -qi "Peer signature type: RSA"; then
+  echo "Unexpected RSA peer signature detected" >&2
+  exit 1
+fi
+
+if echo "Q" | openssl s_client -connect "127.0.0.1:${TLS_PORT}" -tls1_2 >/dev/null 2>&1; then
+  echo "TLS 1.2 unexpectedly succeeded; TLS 1.3 minimum required" >&2
+  exit 1
+fi
+
+HDRS="$(curl --cacert "${CERT_DIR}/ca.crt" -si "https://127.0.0.1:${TLS_PORT}/health")"
+for req_hdr in "Strict-Transport-Security:" "X-Content-Type-Options: nosniff" "X-Frame-Options: DENY" "Referrer-Policy: no-referrer" "Permissions-Policy:"; do
+  echo "$HDRS" | grep -qi "$req_hdr" || { echo "Missing security header $req_hdr" >&2; echo "$HDRS" >&2; exit 1; }
+done
+echo "OPENSSL_PQC_HANDSHAKE_OK group=X25519MLKEM768 sig=Ed25519 minTls=1.3 tls12Rejected=true"
+
+echo "=== Round 1 (3/3): Profile secret scanner, cloud blueprint & Java SecurityHardeningTest ==="
+python3 "$ROOT_DIR/deploy/cloud/validate-cloud.py"
+python3 - "$ROOT_DIR" "$TMP_DIR" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+root, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+base = json.loads((root / "deploy/cloud/profile.example.json").read_text(encoding="utf-8"))
+cases = [
+    ("pem", "-----BEGIN PRIVATE KEY-----\nMIIBVg==\n-----END PRIVATE KEY-----"),
+    ("pg_url", "postgresql://owner:superpass@db.internal:5432/bank"),
+    ("jwt", "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlX2hlcmU"),
+    ("inline_pw", "db_conn password=SuperSecretLeak123"),
+]
+for name, val in cases:
+    bad = json.loads(json.dumps(base))
+    bad["governance"]["cleanupProcedure"] = val
+    p = tmp / f"bad-{name}.json"
+    p.write_text(json.dumps(bad), encoding="utf-8")
+    res = subprocess.run(["python3", str(root / "deploy/config/validate_profile.py"), str(p)], capture_output=True, text=True)
+    if res.returncode == 0:
+        raise SystemExit(f"validate_profile.py unexpectedly accepted {name}")
+    if "SuperSecretLeak123" in (res.stderr + res.stdout):
+        raise SystemExit(f"validate_profile.py echoed secret value for {name}")
+print("PROFILE_SECRET_NEGATIVE_OK cases=4")
+PY
+
+./gradlew test --tests 'bank.bootstrap.SecurityHardeningTest' --rerun-tasks
+
+mkdir -p "$ROOT_DIR/evidence/security"
+python3 - "$ROOT_DIR/evidence/security/round1-report.json" <<'PY'
+import datetime, json, sys
+from pathlib import Path
+out = {
+    "round": 1,
+    "reviewer": "self-automated",
+    "timestampUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "pqcTls": {
+        "protocol": "TLSv1.3",
+        "keyExchange": "X25519MLKEM768",
+        "certificateSig": "Ed25519",
+        "tls12Rejected": True,
+        "zeroRsa": True
+    },
+    "checks": [
+        "go test -race -v ./deploy/private/tlsgateway/...",
+        "openssl s_client -tls1_3 -groups X25519MLKEM768",
+        "openssl s_client -tls1_2 refused",
+        "curl HTTPS security headers (HSTS/nosniff/DENY/no-referrer/Permissions-Policy)",
+        "./gradlew test --tests bank.bootstrap.SecurityHardeningTest"
+    ],
+    "status": "PASS"
+}
+Path(sys.argv[1]).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+print("SECURITY_ROUND1_OK", sys.argv[1])
+PY

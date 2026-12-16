@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useP3 } from "../P3Context.js";
 import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api } from "../p3api.js";
 import { instApi } from "../instApi.js";
+import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
 import { Bidi, Money, StatusChip } from "../P3Shell.js";
 
 export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) {
@@ -13,23 +14,44 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
   const [witness1, setWitness1] = useState("witness-B-01");
   const [witness2, setWitness2] = useState("witness-B-02");
   const [instOutput, setInstOutput] = useState<string | null>(null);
+  const instReqSeq = useRef(0);
+  const runInstAction = async (fn: () => Promise<unknown>) => {
+    const seq = ++instReqSeq.current;
+    const res = await fn();
+    if (seq === instReqSeq.current) {
+      setInstOutput(JSON.stringify(res));
+    }
+  };
 
   if (!session) {
     return (
-      <section className="card" data-testid="staff-signin-prompt">
-        <h2 className="card__title">{t("s01.signInHeading")}</h2>
-        <div className="cluster">
-          <button type="button" className="btn btn--primary" onClick={() => void signInAs("staff-ops")} data-testid="staff-signin-ops">
-            {locale === "ar" ? "دخول موظف العمليات (staff-ops · فرع أ)" : "Sign in as Staff Ops (staff-ops · Branch A)"}
-          </button>
-          <button type="button" className="btn" onClick={() => void signInAs("branch-mgr-b")} data-testid="staff-signin-mgr-b">
-            {locale === "ar" ? "دخول مدير فرع ب (branch-mgr-b)" : "Sign in as Branch B Manager (branch-mgr-b)"}
-          </button>
-          <button type="button" className="btn" onClick={() => void signInAs("tech-ops")} data-testid="staff-signin-tech">
-            {locale === "ar" ? "دخول العمليات التقنية E17 (tech-ops)" : "Sign in as Tech Ops E17 (tech-ops)"}
-          </button>
-        </div>
-      </section>
+      <div className="stack-md">
+        <ChannelGuideBanner
+          titleKey={mode === "branch" ? "guide.branch.title" : "guide.employee.title"}
+          summaryKey={mode === "branch" ? "guide.branch.summary" : "guide.employee.summary"}
+          stepKeys={
+            mode === "branch"
+              ? ["guide.branch.s1", "guide.branch.s2", "guide.branch.s3"]
+              : ["guide.employee.s1", "guide.employee.s2", "guide.employee.s3"]
+          }
+          testId="staff-guide-banner"
+        />
+        <section className="card" data-testid="staff-signin-prompt">
+          <h2 className="card__title">{t("s01.signInHeading")}</h2>
+          <SectionIntro textKey={mode === "branch" ? "guide.branch.summary" : "guide.employee.summary"} />
+          <div className="cluster">
+            <button type="button" className="btn btn--primary" onClick={() => void signInAs("staff-ops")} data-testid="staff-signin-ops">
+              {locale === "ar" ? "دخول موظف العمليات (staff-ops · فرع أ)" : "Sign in as Staff Ops (staff-ops · Branch A)"}
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("branch-mgr-b")} data-testid="staff-signin-mgr-b">
+              {locale === "ar" ? "دخول مدير فرع ب (branch-mgr-b)" : "Sign in as Branch B Manager (branch-mgr-b)"}
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("tech-ops")} data-testid="staff-signin-tech">
+              {locale === "ar" ? "دخول العمليات التقنية E17 (tech-ops)" : "Sign in as Tech Ops E17 (tech-ops)"}
+            </button>
+          </div>
+        </section>
+      </div>
     );
   }
 
@@ -41,6 +63,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
           <h2 id="e17-heading" className="card__title">
             {t("emp.e17")}
           </h2>
+          <SectionIntro textKey="guide.employee.e17Intro" />
           <div className="alert alert--info" data-testid="e17-readonly-notice">
             {t("emp.e17Notice")}
           </div>
@@ -135,9 +158,30 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
 
   return (
     <div className="stack-md" data-testid={`${mode}-workspace`}>
+      <ChannelGuideBanner
+        titleKey={mode === "branch" ? "guide.branch.title" : "guide.employee.title"}
+        summaryKey={mode === "branch" ? "guide.branch.summary" : "guide.employee.summary"}
+        stepKeys={
+          mode === "branch"
+            ? ["guide.branch.s1", "guide.branch.s2", "guide.branch.s3"]
+            : ["guide.employee.s1", "guide.employee.s2", "guide.employee.s3"]
+        }
+        testId="staff-guide-banner"
+      />
+      <SectionJumpBar
+        items={[
+          ...(mode === "branch" || session.role === "BRANCH_MANAGER"
+            ? [{ href: "#b01-heading", label: t("guide.employee.jumpOps") }]
+            : []),
+          { href: "#e01-heading", label: t("guide.employee.jumpFinance") },
+          { href: "#eg07-heading", label: t("guide.employee.jumpSecrecy") },
+          { href: "#inst-emp-heading", label: t("guide.employee.jumpGov") }
+        ]}
+        testId="staff-jump-bar"
+      />
       {empActionResult && (
         <div role="alert" className="alert alert--info" data-testid="staff-action-result">
-          <Bidi>{empActionResult}</Bidi>
+          {empActionResult}
         </div>
       )}
 
@@ -148,17 +192,18 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             <h2 id="b01-heading" className="card__title">
               {t("branch.b01")}
             </h2>
+            <SectionIntro textKey="guide.employee.b01Intro" />
             <p style={{ margin: 0 }}>{t("branch.b01Witnesses")}</p>
             <div className="grid-2 no-print">
               <div className="field">
                 <label className="field__label" htmlFor="b01-w1">
-                  #1 <Bidi mono>(BRANCH-B)</Bidi>
+                  {locale === "ar" ? "الشاهد الأول (#1)" : "Witness #1"} <Bidi mono>(BRANCH-B)</Bidi>
                 </label>
                 <input id="b01-w1" className="field__input" value={witness1} onChange={(e) => setWitness1(e.target.value)} data-testid="b01-w1-input" />
               </div>
               <div className="field">
                 <label className="field__label" htmlFor="b01-w2">
-                  #2 <Bidi mono>(BRANCH-B)</Bidi>
+                  {locale === "ar" ? "الشاهد الثاني (#2)" : "Witness #2"} <Bidi mono>(BRANCH-B)</Bidi>
                 </label>
                 <input id="b01-w2" className="field__input" value={witness2} onChange={(e) => setWitness2(e.target.value)} data-testid="b01-w2-input" />
               </div>
@@ -202,6 +247,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             <h2 id="b02-heading" className="card__title">
               {t("branch.b02")}
             </h2>
+            <SectionIntro textKey="guide.employee.b02Intro" />
             {tillB && (
               <div className="stack-sm">
                 <div>
@@ -230,7 +276,8 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
       <div className="stack-md" data-testid="employee-workspaces-grid">
         <div className="grid-2">
           <section className="card" data-testid="e01-onboarding-card">
-            <h2 className="card__title">{t("emp.e01")}</h2>
+            <h2 id="e01-heading" className="card__title">{t("emp.e01")}</h2>
+            <SectionIntro textKey="guide.employee.e01Intro" />
             {(overview?.applications ?? []).map((app) => (
               <div key={app.applicationId} className="metric-box">
                 <Bidi mono>{app.applicationId}</Bidi> · {app.applicantName} · {p3StatusLabel(locale, app.status)} ·{" "}
@@ -244,6 +291,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
 
           <section className="card" data-testid="e12-finance-card">
             <h2 className="card__title">{t("emp.e12")}</h2>
+            <SectionIntro textKey="guide.employee.e12Intro" />
             {overview?.closeSnapshot && (
               <div className="stack-sm">
                 <div>
@@ -273,6 +321,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
         <div className="grid-3">
           <section className="card" data-testid="e02-e03-e04-card">
             <h2 className="card__title">{t("emp.e02")}</h2>
+            <SectionIntro textKey="guide.employee.e02Intro" />
             <div className="stack-sm">
               <div>
                 v<Bidi mono>{String(overview?.employeeOps.productVersion ?? 1)}</Bidi>
@@ -305,6 +354,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
 
           <section className="card" data-testid="e05-e06-e07-card">
             <h2 className="card__title">{t("emp.e05")}</h2>
+            <SectionIntro textKey="guide.employee.e05Intro" />
             <div className="stack-sm">
               <button type="button" className="btn" onClick={() => void handleEmpAction("FLAG_E05_TIMEOUT")} data-testid="e05-timeout-btn">
                 {t("emp.e05TimeoutBtn")}
@@ -330,6 +380,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
 
           <section className="card" data-testid="e16-directory-card">
             <h2 className="card__title">{t("emp.e16")}</h2>
+            <SectionIntro textKey="guide.employee.e16Intro" />
             <div className="table-wrap">
               <table className="ops-table">
                 <thead>
@@ -372,6 +423,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
           <h2 id="eg07-heading" className="card__title">
             {t("emp.eg07TestSection")}
           </h2>
+          <SectionIntro textKey="guide.employee.eg07Intro" />
           <div className="cluster">
             <button type="button" className="btn btn--danger" onClick={() => void runOutOfScopeTillTest()} data-testid="eg07-out-of-scope-btn">
               {t("emp.eg07OutOfScopeBtn")}
@@ -395,6 +447,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
           <h2 id="inst-emp-heading" className="card__title">
             {t("emp.instTitle")}
           </h2>
+          <SectionIntro textKey="guide.employee.instIntro" />
           <p style={{ margin: 0 }}>{t("emp.instSubtitle")}</p>
           <div className="cluster">
             <button type="button" className="btn" onClick={() => void signInAs("treasury-dealer")} data-testid="inst-signin-td">
@@ -429,7 +482,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 type="button"
                 className="btn"
                 data-testid="e08-ladder-btn"
-                onClick={() => void instApi.getLadder().then((r) => setInstOutput(JSON.stringify(r)))}
+                onClick={() => void runInstAction(() => instApi.getLadder())}
               >
                 {t("emp.e08Btn")}
               </button>
@@ -440,7 +493,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 type="button"
                 className="btn"
                 data-testid="e09-risk-btn"
-                onClick={() => void instApi.evalRisk().then((r) => setInstOutput(JSON.stringify(r)))}
+                onClick={() => void runInstAction(() => instApi.evalRisk())}
               >
                 {t("emp.e09Btn")}
               </button>
@@ -452,7 +505,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                   type="button"
                   className="btn"
                   data-testid="e10-compliance-btn"
-                  onClick={() => void instApi.getComplianceReports().then((r) => setInstOutput(JSON.stringify(r)))}
+                  onClick={() => void runInstAction(() => instApi.getComplianceReports())}
                 >
                   {t("emp.e10Btn")}
                 </button>
@@ -460,7 +513,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                   type="button"
                   className="btn btn--danger"
                   data-testid="e10-suppress-btn"
-                  onClick={() => void instApi.probeSuppression().then((r) => setInstOutput(JSON.stringify(r)))}
+                  onClick={() => void runInstAction(() => instApi.probeSuppression())}
                 >
                   {t("emp.e10SuppressBtn")}
                 </button>
@@ -472,7 +525,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 type="button"
                 className="btn"
                 data-testid="e11-aml-btn"
-                onClick={() => void instApi.getAmlCases().then((r) => setInstOutput(JSON.stringify(r)))}
+                onClick={() => void runInstAction(() => instApi.getAmlCases())}
               >
                 {t("emp.e11Btn")}
               </button>
@@ -484,13 +537,11 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 className="btn"
                 data-testid="e13-audit-btn"
                 onClick={() =>
-                  void instApi.getSnapshots().then(async (snaps) => {
+                  void runInstAction(async () => {
+                    const snaps = await instApi.getSnapshots();
                     const rawData = snaps.data as Array<{ id: string }> | { snapshots?: Array<{ id: string }> } | undefined;
                     const arr = Array.isArray(rawData) ? rawData : (rawData?.snapshots ?? []);
-                    if (arr.length > 0) {
-                      const res = await instApi.inspectSnapshot(arr[0].id, "INTERNAL_AUDITOR");
-                      setInstOutput(JSON.stringify(res));
-                    } else setInstOutput(JSON.stringify(snaps));
+                    return arr.length > 0 ? instApi.inspectSnapshot(arr[0].id, "INTERNAL_AUDITOR") : snaps;
                   })
                 }
               >
@@ -503,7 +554,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 type="button"
                 className="btn"
                 data-testid="e14-governance-btn"
-                onClick={() => void instApi.verifyGovernance().then((r) => setInstOutput(JSON.stringify(r)))}
+                onClick={() => void runInstAction(() => instApi.verifyGovernance())}
               >
                 {t("emp.e14Btn")}
               </button>
@@ -515,13 +566,11 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 className="btn"
                 data-testid="e15-external-audit-btn"
                 onClick={() =>
-                  void instApi.getSnapshots().then(async (snaps) => {
+                  void runInstAction(async () => {
+                    const snaps = await instApi.getSnapshots();
                     const rawData = snaps.data as Array<{ id: string }> | { snapshots?: Array<{ id: string }> } | undefined;
                     const arr = Array.isArray(rawData) ? rawData : (rawData?.snapshots ?? []);
-                    if (arr.length > 0) {
-                      const res = await instApi.inspectSnapshot(arr[0].id, "EXTERNAL_AUDITOR");
-                      setInstOutput(JSON.stringify(res));
-                    } else setInstOutput(JSON.stringify(snaps));
+                    return arr.length > 0 ? instApi.inspectSnapshot(arr[0].id, "EXTERNAL_AUDITOR") : snaps;
                   })
                 }
               >
@@ -534,7 +583,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 type="button"
                 className="btn"
                 data-testid="e18-privacy-btn"
-                onClick={() => void instApi.getPrivacyDisclosures().then((r) => setInstOutput(JSON.stringify(r)))}
+                onClick={() => void runInstAction(() => instApi.getPrivacyDisclosures())}
               >
                 {t("emp.e18Btn")}
               </button>

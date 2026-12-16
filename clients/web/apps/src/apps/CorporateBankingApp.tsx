@@ -8,6 +8,7 @@ import {
   markTransportUncertain,
   type IdempotentInstructionState
 } from "../p3state.js";
+import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
 import { AmountInput, Bidi, Money, ReceiptPanel, ReconnectPanel, StatusChip } from "../P3Shell.js";
 
 export function CorporateBankingApp() {
@@ -115,28 +116,54 @@ export function CorporateBankingApp() {
 
   if (!session) {
     return (
-      <section className="card" data-testid="corporate-signin-prompt">
-        <h2 className="card__title">{t("s01.signInHeading")}</h2>
-        <div className="cluster">
-          <button type="button" className="btn btn--primary" onClick={() => void signInAs("corp-prep")} data-testid="corp-signin-prep">
-            {locale === "ar" ? "دخول معدّ الرواتب (corp-prep)" : "Sign in as Corporate Preparer (corp-prep)"}
-          </button>
-          <button type="button" className="btn" onClick={() => void signInAs("corp-sign")} data-testid="corp-signin-sign">
-            {locale === "ar" ? "دخول الموقّع المعتمد (corp-sign)" : "Sign in as Second Signatory (corp-sign)"}
-          </button>
-        </div>
-      </section>
+      <div className="stack-md">
+        <ChannelGuideBanner
+          titleKey="guide.corporate.title"
+          summaryKey="guide.corporate.summary"
+          stepKeys={["guide.corporate.s1", "guide.corporate.s2", "guide.corporate.s3"]}
+          testId="corporate-guide-banner"
+        />
+        <section className="card" data-testid="corporate-signin-prompt">
+          <h2 className="card__title">{t("s01.signInHeading")}</h2>
+          <SectionIntro textKey="guide.corporate.summary" />
+          <div className="cluster">
+            <button type="button" className="btn btn--primary" onClick={() => void signInAs("corp-prep")} data-testid="corp-signin-prep">
+              {locale === "ar" ? "دخول معدّ الرواتب (corp-prep)" : "Sign in as Corporate Preparer (corp-prep)"}
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("corp-sign")} data-testid="corp-signin-sign">
+              {locale === "ar" ? "دخول الموقّع المعتمد (corp-sign)" : "Sign in as Second Signatory (corp-sign)"}
+            </button>
+          </div>
+        </section>
+      </div>
     );
   }
 
   return (
     <div className="stack-md" data-testid="corporate-banking-app">
+      <ChannelGuideBanner
+        titleKey="guide.corporate.title"
+        summaryKey="guide.corporate.summary"
+        stepKeys={["guide.corporate.s1", "guide.corporate.s2", "guide.corporate.s3"]}
+        testId="corporate-guide-banner"
+      />
+      <SectionJumpBar
+        items={[
+          { href: "#c02-heading", label: t("guide.corporate.jumpC02") },
+          { href: "#c01-heading", label: t("guide.corporate.jumpC01") },
+          { href: "#c03-heading", label: t("guide.corporate.jumpC03") }
+        ]}
+        testId="corporate-jump-bar"
+      />
       {corpAcct && (
         <section className="card" aria-labelledby="corp-acct-heading" data-testid="corp-account-summary">
           <div className="card__header">
-            <h2 id="corp-acct-heading" className="card__title">
-              {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} <Bidi mono>{`(${corpAcct.maskedId})`}</Bidi>
-            </h2>
+            <div>
+              <h2 id="corp-acct-heading" className="card__title">
+                {locale === "ar" ? corpAcct.labelAr : corpAcct.labelEn} <Bidi mono>{`(${corpAcct.maskedId})`}</Bidi>
+              </h2>
+              <SectionIntro textKey="guide.corporate.summaryIntro" />
+            </div>
             <span style={{ fontSize: "0.8125rem" }}>
               {t("account.freshness")}: <Bidi mono>{corpAcct.asOfUtc}</Bidi>
             </span>
@@ -167,9 +194,12 @@ export function CorporateBankingApp() {
       {/* C02 + S02 Payroll */}
       <section className="card" aria-labelledby="c02-heading" data-testid="c02-payroll-card">
         <div className="card__header">
-          <h2 id="c02-heading" className="card__title">
-            {t("c02.title")}
-          </h2>
+          <div>
+            <h2 id="c02-heading" className="card__title">
+              {t("c02.title")}
+            </h2>
+            <SectionIntro textKey="guide.corporate.c02Intro" />
+          </div>
           {pendingBatch && <StatusChip status={instState.status === "UNKNOWN" ? "UNKNOWN" : pendingBatch.status} testId="c02-batch-status" />}
         </div>
 
@@ -360,6 +390,7 @@ export function CorporateBankingApp() {
           <h2 id="c01-heading" className="card__title">
             {t("c01.title")}
           </h2>
+          <SectionIntro textKey="guide.corporate.c01Intro" />
           <p>{t("c01.pendingNoRights")}</p>
           <button
             type="button"
@@ -384,6 +415,7 @@ export function CorporateBankingApp() {
           <h2 id="c04-heading" className="card__title">
             {t("c04.title")}
           </h2>
+          <SectionIntro textKey="guide.corporate.c04Intro" />
           {overview?.facility && (
             <div>
               {t("c04.availableLimit")}:{" "}
@@ -409,9 +441,12 @@ export function CorporateBankingApp() {
 
       <section className="card no-print" aria-labelledby="c03-heading" data-testid="c03-suppliers-card">
         <div className="card__header">
-          <h2 id="c03-heading" className="card__title">
-            {t("c03.title")}
-          </h2>
+          <div>
+            <h2 id="c03-heading" className="card__title">
+              {t("c03.title")}
+            </h2>
+            <SectionIntro textKey="guide.corporate.c03Intro" />
+          </div>
           <div className="cluster">
             <button
               type="button"

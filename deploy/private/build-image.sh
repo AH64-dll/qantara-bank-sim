@@ -47,7 +47,9 @@ done
 
 STAGE=$(mktemp -d /tmp/qantara-bank-image-XXXXXX)
 trap 'rm -rf -- "$STAGE"' EXIT
-mkdir -p "$STAGE/libs" "$STAGE/static/observability" "$STAGE/config"
+mkdir -p "$STAGE/bin" "$STAGE/libs" "$STAGE/static/observability" "$STAGE/config"
+
+CGO_ENABLED=0 go build -o "$STAGE/bin/qantara-tlsgateway" "$ROOT_DIR/deploy/private/tlsgateway"
 
 cp "$ROOT_DIR"/build/libs/bank-simulation-*.jar "$STAGE/libs/"
 IFS=':' read -r -a CP_ITEMS <<< "$CP"

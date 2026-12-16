@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useP3 } from "../P3Context.js";
 import { p3Api } from "../p3api.js";
+import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
 import { Bidi, Money } from "../P3Shell.js";
 
 export function PublicWebApp() {
@@ -37,10 +38,25 @@ export function PublicWebApp() {
 
   return (
     <div className="stack-md" data-testid="public-web-app">
+      <ChannelGuideBanner
+        titleKey="guide.public.title"
+        summaryKey="guide.public.summary"
+        stepKeys={["guide.public.s1", "guide.public.s2", "guide.public.s3"]}
+        testId="public-guide-banner"
+      />
+      <SectionJumpBar
+        items={[
+          { href: "#w01-heading", label: t("guide.public.jumpW01") },
+          { href: "#w02-heading", label: t("guide.public.jumpW02") }
+        ]}
+        testId="public-jump-bar"
+      />
+
       <section className="card" aria-labelledby="w01-heading">
         <h2 id="w01-heading" className="card__title">
           {t("w01.title")}
         </h2>
+        <SectionIntro textKey="guide.public.w01Intro" />
         <div className="grid-2">
           <article className="metric-box metric-box--primary" data-testid="w01-conv-card">
             <h3>{t("w01.convCard")}</h3>
@@ -77,6 +93,7 @@ export function PublicWebApp() {
         <h2 id="w02-heading" className="card__title">
           {t("w02.title")}
         </h2>
+        <SectionIntro textKey="guide.public.w02Intro" />
         <div className="grid-2">
           <div className="field">
             <label className="field__label" htmlFor="w02-applicant">

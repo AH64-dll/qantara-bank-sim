@@ -4,6 +4,7 @@ import bank.integration.PooledDataSource;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryUsage;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -112,12 +113,16 @@ final class MetricsRegistry {
         return "static";
     }
 
+    private static final Set<String> ALLOWED_HTTP_METHODS =
+            Set.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
+
     void recordHttp(String routeGroup, String method, int status, long durationNs) {
         if ("metrics".equals(routeGroup)) {
             return; // Avoid polluting traffic rates with scraper probes.
         }
+        String safeMethod = (method != null && ALLOWED_HTTP_METHODS.contains(method)) ? method : "OTHER";
         String statusClass = (status / 100) + "xx";
-        String key = routeGroup + "|" + method + "|" + statusClass;
+        String key = routeGroup + "|" + safeMethod + "|" + statusClass;
         httpRequests.computeIfAbsent(key, k -> new LongAdder()).increment();
         httpDurations.computeIfAbsent(routeGroup, k -> new Histogram(HTTP_BUCKETS))
                 .observeSeconds(durationNs / 1_000_000_000.0);

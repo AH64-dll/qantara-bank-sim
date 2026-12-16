@@ -15,6 +15,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR / "identity"))
+from configure_pqc_realm import ensure_eddsa_signing  # noqa: E402
+
 
 SYNTHETIC_USERS = [
     ("synth-preparer-login1", "Preparer", "LoginOne"),
@@ -157,6 +161,8 @@ def main() -> None:
     spec = json.loads(Path(args.clients_file).read_text(encoding="utf-8"))
     for client_def in spec["clients"]:
         ensure_client(base_url, realm, token, client_def)
+
+    ensure_eddsa_signing(base_url, realm, token)
 
     provisioned_users = {}
     for username, first, last in SYNTHETIC_USERS:

@@ -226,6 +226,14 @@ export function ControllerApp() {
 
       <header className="topbar">
         <nav className="cluster" aria-label="Simulation control navigation">
+          <span className="brand-crest" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+              <rect x="3" y="25" width="26" height="3" rx="1.5" fill="#C5933A" />
+              <path d="M5 23V16C5 9.925 9.925 5 16 5C22.075 5 27 9.925 27 16V23" stroke="#E5C787" strokeWidth="2.6" strokeLinecap="round" />
+              <path d="M10.5 23V16.5C10.5 13.462 12.962 11 16 11C19.038 11 21.5 13.462 21.5 16.5V23" stroke="#C5933A" strokeWidth="2.2" strokeLinecap="round" />
+              <circle cx="16" cy="7.5" r="1.8" fill="#FBF4E4" />
+            </svg>
+          </span>
           <div className="cluster" role="tablist" aria-label="Simulation control tabs">
             <button type="button" className="btn" role="tab" aria-selected={tab === "m01"} onClick={() => setTab("m01")} data-testid="ctrl-tab-m01">
               {t("nav.m01")}
@@ -253,6 +261,34 @@ export function ControllerApp() {
       </header>
 
       <main id="main-content" className="page-shell">
+        <section className="guide-banner no-print" aria-label={t(tab === "m01" ? "guide.m01.title" : "guide.m02.title")} data-testid="controller-guide-banner">
+          <div className="guide-banner__head">
+            <h2 className="guide-banner__title">{t(tab === "m01" ? "guide.m01.title" : "guide.m02.title")}</h2>
+            <span className="guide-banner__badge">{t("guide.badge")}</span>
+          </div>
+          <p className="guide-banner__desc">{t(tab === "m01" ? "guide.m01.summary" : "guide.m02.summary")}</p>
+          <div className="grid-2">
+            <details className="guide-details">
+              <summary>{t("guide.stepsTitle")}</summary>
+              <ol className="guide-steps">
+                <li>{t(tab === "m01" ? "guide.m01.s1" : "guide.m02.s1")}</li>
+                <li>{t(tab === "m01" ? "guide.m01.s2" : "guide.m02.s2")}</li>
+                <li>{t(tab === "m01" ? "guide.m01.s3" : "guide.m02.s3")}</li>
+              </ol>
+            </details>
+            <details className="guide-details">
+              <summary>{t("guide.glossaryTitle")}</summary>
+              <div className="glossary-grid">
+                <article className="glossary-item"><strong>{t("glossary.piastresName")}</strong><span>{t("glossary.piastresDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.doubleEntryName")}</strong><span>{t("glossary.doubleEntryDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.causalShockName")}</strong><span>{t("glossary.causalShockDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.replayName")}</strong><span>{t("glossary.replayDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.writerFenceName")}</strong><span>{t("glossary.writerFenceDef")}</span></article>
+              </div>
+            </details>
+          </div>
+        </section>
+
         {errorMsg && <div role="alert" className="alert alert--danger" data-testid="ctrl-error-banner">{errorMsg}</div>}
         {infoMsg && <div role="status" className="alert alert--info" data-testid="ctrl-info-banner"><BidiText mono>{infoMsg}</BidiText></div>}
 

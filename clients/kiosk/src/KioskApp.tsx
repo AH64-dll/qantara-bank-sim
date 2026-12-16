@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { P3Provider, useP3 } from "@web-apps/P3Context.js";
 import { p3Api, type P3Receipt } from "@web-apps/p3api.js";
+import { ChannelGuideBanner, SectionIntro } from "@web-apps/GuideKit.js";
 import { AmountInput, Bidi, Money, P3Shell, ReceiptPanel } from "@web-apps/P3Shell.js";
 import "@web-apps/styles.css";
 import "./styles.css";
@@ -97,11 +98,18 @@ function KioskContent() {
   return (
     <div className="kiosk-shell" data-testid="kiosk-app">
       <P3Shell appTitle={t("kiosk.title")} shellLabel={`ATM-B-01 · 1024x768 · timeout=${timeoutMs}ms`}>
+        <ChannelGuideBanner
+          titleKey="guide.kiosk.title"
+          summaryKey="guide.kiosk.summary"
+          stepKeys={["guide.kiosk.s1", "guide.kiosk.s2", "guide.kiosk.s3"]}
+          testId="kiosk-guide-banner"
+        />
         {stage === "IDLE" || !session ? (
           <section className="card stack-md" aria-labelledby="kiosk-idle-heading" data-testid="kiosk-idle-screen">
             <h2 id="kiosk-idle-heading" className="card__title">
               {t("kiosk.chooseLang")}
             </h2>
+            <SectionIntro textKey="guide.kiosk.intro" />
 
             {clearedReason !== "NONE" && (
               <div className="alert alert--info" data-testid="kiosk-cleared-banner">
@@ -157,6 +165,7 @@ function KioskContent() {
                   {t("kiosk.exitClear")}
                 </button>
               </div>
+              <SectionIntro textKey="guide.kiosk.intro" />
 
               {kioskError && (
                 <div role="alert" className="alert alert--danger" data-testid="kiosk-error">

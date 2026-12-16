@@ -9,7 +9,27 @@ from pathlib import Path
 import re
 import sys
 
-FORBIDDEN_SECRET_WORDS = ("password", "secret", "privatekey", "token", "admin123", "changeme")
+FORBIDDEN_SECRET_WORDS = (
+    "password",
+    "secret",
+    "privatekey",
+    "private_key",
+    "apikey",
+    "api_key",
+    "token",
+    "bearer",
+    "credential",
+    "admin123",
+    "changeme",
+)
+
+
+FORBIDDEN_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|RSA|EC|OPENSSH)-----"),
+    re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"),
+)
 
 
 def check_no_secrets(obj: object, path: str = "$") -> list[str]:
@@ -17,7 +37,7 @@ def check_no_secrets(obj: object, path: str = "$") -> list[str]:
     if isinstance(obj, dict):
         for k, v in obj.items():
             kl = k.lower()
-            if any(w in kl for w in ("password", "secret", "token", "private_key")):
+            if any(w in kl for w in FORBIDDEN_SECRET_WORDS):
                 errs.append(f"{path}.{k}: secrets must never appear inside deployment profile configs")
             errs.extend(check_no_secrets(v, f"{path}.{k}"))
     elif isinstance(obj, list):
@@ -25,8 +45,12 @@ def check_no_secrets(obj: object, path: str = "$") -> list[str]:
             errs.extend(check_no_secrets(item, f"{path}[{i}]"))
     elif isinstance(obj, str):
         vl = obj.lower()
-        if any(w in vl for w in ("admin123", "changeme", "real-bank", "instapay-prod", "swift-live")):
-            errs.append(f"{path}: forbidden placeholder or real-payment reference '{obj}'")
+        if any(w in vl for w in ("admin123", "changeme", "real-bank", "instapay-prod", "swift-live", "password=", "bearer ")):
+            errs.append(f"{path}: forbidden placeholder or real-payment reference detected")
+        for pat in FORBIDDEN_SECRET_PATTERNS:
+            if pat.search(obj):
+                errs.append(f"{path}: embedded secret/credential material is forbidden in deployment profiles")
+                break
     return errs
 
 

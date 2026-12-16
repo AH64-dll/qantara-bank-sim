@@ -335,8 +335,16 @@ export function App() {
 
       <header className="topbar no-print">
         <div className="topbar__brand">
-          <span className="topbar__title">{tr(locale, "brand")}</span>
-          <span className="topbar__sub">{tr(locale, "subtitle")}</span>
+          <svg width="34" height="34" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="3" y="25" width="26" height="3" rx="1.5" fill="#C5933A" />
+            <path d="M5 23V16C5 9.925 9.925 5 16 5C22.075 5 27 9.925 27 16V23" stroke="#E5C787" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M10.5 23V16.5C10.5 13.462 12.962 11 16 11C19.038 11 21.5 13.462 21.5 16.5V23" stroke="#C5933A" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="16" cy="7.5" r="1.8" fill="#FBF4E4" />
+          </svg>
+          <div className="topbar__brand-text">
+            <span className="topbar__title">{tr(locale, "brand")}</span>
+            <span className="topbar__sub">{tr(locale, "subtitle")}</span>
+          </div>
         </div>
         <div className="topbar__actions">
           <button
@@ -383,6 +391,35 @@ export function App() {
       </header>
 
       <main className="container">
+        <section className="guide-banner no-print" data-testid="day-guide-banner">
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+            <strong style={{ color: "#0B1F2E" }}>{tr(locale, "guideTitle")}</strong>
+            <span style={{ fontSize: "0.8rem", fontWeight: 700, padding: "0.2rem 0.65rem", borderRadius: 999, background: "#FBF4E4", border: "1px solid #C5933A", color: "#5C2D06" }}>
+              {tr(locale, "guideBadge")}
+            </span>
+          </div>
+          <p className="section-intro">{tr(locale, "guideSummary")}</p>
+          <div className="form-row">
+            <details className="guide-details">
+              <summary>{tr(locale, "guideStepsTitle")}</summary>
+              <ol style={{ margin: "0.4rem 0 0.2rem", paddingInlineStart: "1.25rem", display: "grid", gap: "0.35rem", fontSize: "0.875rem" }}>
+                <li>{tr(locale, "guideStep1")}</li>
+                <li>{tr(locale, "guideStep2")}</li>
+                <li>{tr(locale, "guideStep3")}</li>
+              </ol>
+            </details>
+            <details className="guide-details">
+              <summary>{tr(locale, "glossaryTitle")}</summary>
+              <div className="glossary-grid">
+                <div className="glossary-item"><strong>{tr(locale, "glossaryAvailableTitle")}</strong><span>{tr(locale, "glossaryAvailableDef")}</span></div>
+                <div className="glossary-item"><strong>{tr(locale, "glossaryDualControlTitle")}</strong><span>{tr(locale, "glossaryDualControlDef")}</span></div>
+                <div className="glossary-item"><strong>{tr(locale, "glossaryIdempotencyTitle")}</strong><span>{tr(locale, "glossaryIdempotencyDef")}</span></div>
+                <div className="glossary-item"><strong>{tr(locale, "glossaryCloseTitle")}</strong><span>{tr(locale, "glossaryCloseDef")}</span></div>
+              </div>
+            </details>
+          </div>
+        </section>
+
         {loading && <div className="card">...</div>}
 
         {!loading && !ctx && (
@@ -408,7 +445,7 @@ export function App() {
             <section className="card" data-testid="session-meta">
               <div className="meta-grid">
                 <div className="meta-item">
-                  <div className="meta-item__label">Actor</div>
+                  <div className="meta-item__label">{tr(locale, "actorLabel")}</div>
                   <div className="meta-item__value" data-testid="actor-alias">{ctx.alias}</div>
                 </div>
                 <div className="meta-item">
@@ -698,11 +735,11 @@ export function App() {
                   <table data-testid="entries-table">
                     <thead>
                       <tr>
-                        <th>#</th>
-                        <th>Date</th>
-                        <th>Side</th>
-                        <th>Amount</th>
-                        <th>Posting</th>
+                        <th>{tr(locale, "colIndex")}</th>
+                        <th>{tr(locale, "colDate")}</th>
+                        <th>{tr(locale, "colSide")}</th>
+                        <th>{tr(locale, "colAmount")}</th>
+                        <th>{tr(locale, "colPosting")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -821,9 +858,9 @@ export function App() {
                     <table>
                       <thead>
                         <tr>
-                          <th>Book</th>
-                          <th>Debits</th>
-                          <th>Credits</th>
+                          <th>{tr(locale, "colBook")}</th>
+                          <th>{tr(locale, "colDebits")}</th>
+                          <th>{tr(locale, "colCredits")}</th>
                         </tr>
                       </thead>
                       <tbody>

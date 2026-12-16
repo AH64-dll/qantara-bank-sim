@@ -7,9 +7,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -51,23 +57,85 @@ public final class CloseSigner {
     }
 
     public static CloseSigner loadOrCreate(Path keyDir) throws IOException, GeneralSecurityException {
-        Files.createDirectories(keyDir);
         Path privPath = keyDir.resolve("close-signer.pkcs8");
         Path pubPath = keyDir.resolve("close-signer.pub.der");
+        boolean hasPriv = Files.exists(privPath);
+        boolean hasPub = Files.exists(pubPath);
+        if (hasPriv != hasPub) {
+            throw new IOException("Incomplete CloseSigner keypair in " + keyDir + "; refusing silent rotation");
+        }
         KeyFactory kf = KeyFactory.getInstance("Ed25519");
-        if (Files.exists(privPath) && Files.exists(pubPath)) {
+        if (hasPriv && hasPub) {
             PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(privPath)));
             PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(Files.readAllBytes(pubPath)));
             return new CloseSigner(DEFAULT_SIGNER_ID, DEFAULT_KEY_ID, priv, pub);
         }
+        ensurePrivateDir0700(keyDir);
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("Ed25519");
         KeyPair kp = kpg.generateKeyPair();
-        Files.write(privPath, kp.getPrivate().getEncoded());
-        try {
-            Files.setPosixFilePermissions(privPath, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignored) {}
-        Files.write(pubPath, kp.getPublic().getEncoded());
+        writePrivateFile0600(privPath, kp.getPrivate().getEncoded());
+        writePublicFile0644Atomic(pubPath, kp.getPublic().getEncoded());
         return new CloseSigner(DEFAULT_SIGNER_ID, DEFAULT_KEY_ID, kp.getPrivate(), kp.getPublic());
+    }
+
+    private static void ensurePrivateDir0700(Path dir) throws IOException {
+        try {
+            var dirPerms = PosixFilePermissions.fromString("rwx------");
+            if (!Files.exists(dir)) {
+                Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(dirPerms));
+            }
+            Files.setPosixFilePermissions(dir, dirPerms);
+        } catch (UnsupportedOperationException nonPosix) {
+            throw new IOException("POSIX 0700 permissions required for private key directory", nonPosix);
+        }
+    }
+
+    /** Atomically creates or replaces a file via temp+0600+fsync+rename, failing closed if non-POSIX. */
+    public static void writePrivateFile0600(Path path, byte[] bytes) throws IOException {
+        writeFileAtomicWithPerms(path, bytes, "rw-------", true);
+    }
+
+    private static void writePublicFile0644Atomic(Path path, byte[] bytes) throws IOException {
+        writeFileAtomicWithPerms(path, bytes, "rw-r--r--", false);
+    }
+
+    private static void writeFileAtomicWithPerms(Path path, byte[] bytes, String posixMode, boolean privateDir)
+            throws IOException {
+        Path absPath = path.toAbsolutePath();
+        Path parent = absPath.getParent();
+        if (parent != null) {
+            if (privateDir) ensurePrivateDir0700(parent);
+            else Files.createDirectories(parent);
+        }
+        try {
+            var perms = PosixFilePermissions.fromString(posixMode);
+            var attr = PosixFilePermissions.asFileAttribute(perms);
+            Path dir = parent != null ? parent : Path.of(".");
+            Path tmp = Files.createTempFile(dir, "." + absPath.getFileName() + ".tmp-", ".key", attr);
+            boolean moved = false;
+            try {
+                try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                    ByteBuffer buf = ByteBuffer.wrap(bytes);
+                    while (buf.hasRemaining()) {
+                        ch.write(buf);
+                    }
+                    ch.force(true);
+                }
+                Files.setPosixFilePermissions(tmp, perms);
+                try {
+                    Files.move(tmp, absPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException fallbackMove) {
+                    Files.move(tmp, absPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+                moved = true;
+            } finally {
+                if (!moved) {
+                    Files.deleteIfExists(tmp);
+                }
+            }
+        } catch (UnsupportedOperationException nonPosix) {
+            throw new IOException("POSIX " + posixMode + " permissions required for key storage", nonPosix);
+        }
     }
 
     public static void main(String[] args) throws Exception {

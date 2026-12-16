@@ -15,7 +15,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 NAME=${1:-}
 ACTION=${2:-}
 [[ "$NAME" =~ ^[a-z][a-z0-9]{0,23}$ ]] || {
-  echo 'Usage: deploy/private/bank-ops NAME <init|up|down|status|logs|upgrade|rollback|fence|backup|restore-isolated|load|reconcile|sql|destroy> [args...]' >&2
+  echo 'Usage: deploy/private/bank-ops NAME <init|up|down|status|logs|upgrade|rollback|fence|backup|restore-isolated|load|reconcile|sql|tls-up|tls-down|destroy> [args...]' >&2
   exit 2
 }
 
@@ -56,7 +56,7 @@ stack() {
 
 db_container() {
   "${CONTAINER_CLI[@]}" ps --format '{{.ID}} {{.Names}}' \
-    | awk -v p="$PROJECT" '$2 ~ "^" p "[_-]db([_-][0-9]+)?$" {print $1; exit}'
+    | awk -v p="$PROJECT" '!id && $2 ~ "^" p "[_-]db([_-][0-9]+)?$" {id=$1} END {if (id) print id}'
 }
 
 db_exec() {
@@ -264,6 +264,10 @@ PY
 
   down)
     load_env
+    if [[ -f "$STATE_DIR/tlsgateway.pid" ]]; then
+      kill "$(cat "$STATE_DIR/tlsgateway.pid")" 2>/dev/null || true
+      rm -f "$STATE_DIR/tlsgateway.pid"
+    fi
     stack down
     ;;
 
@@ -435,9 +439,58 @@ PY
       --env-file "$STATE_DIR/private.env" --run-id "$RUN_ID" "$@"
     ;;
 
+  tls-up)
+    load_env
+    TLS_DIR="$RUNTIME_DIR/tls"
+    TLS_BIN="$STATE_DIR/tlsgateway"
+    TLS_PID_FILE="$STATE_DIR/tlsgateway.pid"
+    TLS_PORT_FILE="$STATE_DIR/tlsgateway.port"
+    TLS_LOG="$STATE_DIR/tlsgateway.log"
+    if [[ -f "$TLS_PID_FILE" ]] && kill -0 "$(cat "$TLS_PID_FILE")" 2>/dev/null; then
+      TLS_PORT=$(cat "$TLS_PORT_FILE")
+      echo "TLS_GATEWAY_ALREADY_UP url=https://127.0.0.1:$TLS_PORT/ caCert=$TLS_DIR/ca.crt"
+      exit 0
+    fi
+    go build -o "$TLS_BIN" "$ROOT_DIR/deploy/private/tlsgateway"
+    rm -f "$TLS_PORT_FILE"
+    nohup "$TLS_BIN" \
+      --listen "127.0.0.1:${BANK_TLS_PORT:-0}" \
+      --upstream "http://127.0.0.1:$BANK_HTTP_PORT" \
+      --cert-dir "$TLS_DIR" \
+      --port-file "$TLS_PORT_FILE" >"$TLS_LOG" 2>&1 < /dev/null &
+    echo $! > "$TLS_PID_FILE"
+    chmod 600 "$TLS_PID_FILE"
+    for ((i=0; i<40; i++)); do
+      if [[ -s "$TLS_PORT_FILE" ]]; then
+        TLS_PORT=$(cat "$TLS_PORT_FILE")
+        if curl -fsS --cacert "$TLS_DIR/ca.crt" --max-time 2 "https://127.0.0.1:$TLS_PORT/health" >/dev/null 2>&1; then
+          set_env_var BANK_TLS_PORT "$TLS_PORT"
+          echo "TLS_GATEWAY_READY url=https://127.0.0.1:$TLS_PORT/ tls=1.3 pqc=X25519MLKEM768 sig=Ed25519 caCert=$TLS_DIR/ca.crt"
+          exit 0
+        fi
+      fi
+      sleep 0.25
+    done
+    echo "TLS gateway failed to become ready" >&2
+    cat "$TLS_LOG" >&2 || true
+    exit 1
+    ;;
+
+  tls-down)
+    load_env
+    if [[ -f "$STATE_DIR/tlsgateway.pid" ]]; then
+      kill "$(cat "$STATE_DIR/tlsgateway.pid")" 2>/dev/null || true
+      rm -f "$STATE_DIR/tlsgateway.pid"
+    fi
+    echo "TLS gateway stopped for $NAME"
+    ;;
+
   destroy)
     CONFIRM=${1:-}
     [[ "$CONFIRM" = "$PROJECT" ]] || { echo "Confirm permanent destroy by repeating $PROJECT" >&2; exit 2; }
+    if [[ -f "$STATE_DIR/tlsgateway.pid" ]]; then
+      kill "$(cat "$STATE_DIR/tlsgateway.pid")" 2>/dev/null || true
+    fi
     if [[ -f "$STATE_DIR/private.env" ]]; then
       load_env
       stack down -v || true

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useP3 } from "@web-apps/P3Context.js";
 import { p3BoolLabel } from "@web-apps/p3i18n.js";
 import { p3Api, type P3Receipt } from "@web-apps/p3api.js";
+import { ChannelGuideBanner, SectionIntro } from "@web-apps/GuideKit.js";
 import { AmountInput, Bidi, Money, ReceiptPanel } from "@web-apps/P3Shell.js";
 
 export function TellerWorkstation() {
@@ -18,37 +19,46 @@ export function TellerWorkstation() {
 
   if (!session) {
     return (
-      <section className="card" data-testid="teller-signin-prompt">
-        <h2 className="card__title">{t("s01.signInHeading")}</h2>
-        <div className="cluster">
-          <button
-            type="button"
-            className="btn btn--primary"
-            onClick={() => {
-              setSelectedTill("TILL-A-01");
-              setTargetAccountId("acct-corp-01");
-              void signInAs("teller-a");
-            }}
-            data-testid="teller-signin-a"
-          >
-            {locale === "ar" ? "دخول صراف فرع أ (teller-a)" : "Sign in Teller Branch A (teller-a)"}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setSelectedTill("TILL-B-01");
-              setTargetAccountId("acct-emp-01");
-              setAmountRaw("500.00");
-              setAmountPiastres("50000");
-              void signInAs("teller-b");
-            }}
-            data-testid="teller-signin-b"
-          >
-            {locale === "ar" ? "دخول صراف فرع ب (teller-b)" : "Sign in Teller Branch B (teller-b)"}
-          </button>
-        </div>
-      </section>
+      <div className="stack-md">
+        <ChannelGuideBanner
+          titleKey="guide.teller.title"
+          summaryKey="guide.teller.summary"
+          stepKeys={["guide.teller.s1", "guide.teller.s2", "guide.teller.s3"]}
+          testId="teller-guide-banner"
+        />
+        <section className="card" data-testid="teller-signin-prompt">
+          <h2 className="card__title">{t("s01.signInHeading")}</h2>
+          <SectionIntro textKey="guide.teller.summary" />
+          <div className="cluster">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => {
+                setSelectedTill("TILL-A-01");
+                setTargetAccountId("acct-corp-01");
+                void signInAs("teller-a");
+              }}
+              data-testid="teller-signin-a"
+            >
+              {locale === "ar" ? "دخول صراف فرع أ (teller-a)" : "Sign in Teller Branch A (teller-a)"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setSelectedTill("TILL-B-01");
+                setTargetAccountId("acct-emp-01");
+                setAmountRaw("500.00");
+                setAmountPiastres("50000");
+                void signInAs("teller-b");
+              }}
+              data-testid="teller-signin-b"
+            >
+              {locale === "ar" ? "دخول صراف فرع ب (teller-b)" : "Sign in Teller Branch B (teller-b)"}
+            </button>
+          </div>
+        </section>
+      </div>
     );
   }
 
@@ -87,9 +97,15 @@ export function TellerWorkstation() {
 
   return (
     <div className="stack-md" data-testid="teller-workstation">
+      <ChannelGuideBanner
+        titleKey="guide.teller.title"
+        summaryKey="guide.teller.summary"
+        stepKeys={["guide.teller.s1", "guide.teller.s2", "guide.teller.s3"]}
+        testId="teller-guide-banner"
+      />
       {tellerAlert && (
         <div role="alert" className="alert alert--warning" data-testid="teller-alert">
-          <Bidi>{tellerAlert}</Bidi>
+          {tellerAlert}
         </div>
       )}
 
@@ -97,6 +113,7 @@ export function TellerWorkstation() {
         <h2 id="t01-heading" className="card__title">
           {t("teller.title")}
         </h2>
+        <SectionIntro textKey="guide.teller.intro" />
 
         <div className="grid-2 no-print">
           <div className="field">

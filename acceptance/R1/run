@@ -319,7 +319,7 @@ with urllib.request.urlopen(req, timeout=10) as r:
 print("R1_CLOSE_PAUSED_AT_CLOSING")
 PY
 
-BANK_CID=$("${CONTAINER_CLI[@]}" ps -q --filter "name=egsim_r1_${WS}_bank" | head -n 1)
+BANK_CID=$("${CONTAINER_CLI[@]}" ps -q --filter "name=egsim_r1_${WS}_bank" | awk '!id {id=$1} END {if (id) print id}')
 if [[ -z "$BANK_CID" ]]; then
   BANK_CID="egsim_r1_${WS}_bank_1"
 fi

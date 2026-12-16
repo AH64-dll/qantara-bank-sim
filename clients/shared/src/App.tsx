@@ -59,7 +59,12 @@ function Shell() {
         <div className="app-header__inner">
           <div className="brand-mark">
             <div className="brand-mark__emblem" aria-hidden="true">
-              QLL
+              <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+                <rect x="3" y="25" width="26" height="3" rx="1.5" fill="#C5933A" />
+                <path d="M5 23V16C5 9.925 9.925 5 16 5C22.075 5 27 9.925 27 16V23" stroke="#E5C787" strokeWidth="2.6" strokeLinecap="round" />
+                <path d="M10.5 23V16.5C10.5 13.462 12.962 11 16 11C19.038 11 21.5 13.462 21.5 16.5V23" stroke="#C5933A" strokeWidth="2.2" strokeLinecap="round" />
+                <circle cx="16" cy="7.5" r="1.8" fill="#FBF4E4" />
+              </svg>
             </div>
             <div>
               <div className="brand-mark__title" data-testid="brand-name">

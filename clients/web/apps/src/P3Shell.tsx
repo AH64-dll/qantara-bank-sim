@@ -1,5 +1,6 @@
 import React, { useId } from "react";
 import { formatPiastres, normalizeEgpInput, type MoneyNormalizationResult } from "@shared/money.js";
+import { OfficialEmblem } from "./GuideKit.js";
 import { useP3 } from "./P3Context.js";
 import type { P3Receipt } from "./p3api.js";
 
@@ -372,10 +373,13 @@ export function P3Shell({
       <header className="shell-header">
         <div className="shell-header__inner">
           <div className="shell-brand">
-            <h1 data-testid="app-heading">{appTitle}</h1>
-            <div className="shell-brand__sub">
-              {t("brand.name")} · {t("brand.disclaimer")}
-              {shellLabel ? ` · ${shellLabel}` : ""}
+            <OfficialEmblem size={42} />
+            <div className="shell-brand__text">
+              <h1 data-testid="app-heading">{appTitle}</h1>
+              <div className="shell-brand__sub">
+                {t("brand.name")} · {t("brand.disclaimer")}
+                {shellLabel ? ` · ${shellLabel}` : ""}
+              </div>
             </div>
           </div>
 

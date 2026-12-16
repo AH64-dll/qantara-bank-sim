@@ -130,6 +130,7 @@ final class InstitutionalOpsHandler {
     private final FinancialReportingService reporting;
     private final QuarterAndYearCloseService closeCycle;
     private final JsonNode seedInfo;
+    private final CloseOrchestrator.ActiveWriterCheck writerCheck;
 
     InstitutionalOpsHandler(
             DataSource dataSource,
@@ -138,6 +139,17 @@ final class InstitutionalOpsHandler {
             ClockService clock,
             CloseOrchestrator closer,
             Path seedFile) throws IOException {
+        this(dataSource, access, payments, clock, closer, seedFile, null);
+    }
+
+    InstitutionalOpsHandler(
+            DataSource dataSource,
+            AccessService access,
+            PaymentService payments,
+            ClockService clock,
+            CloseOrchestrator closer,
+            Path seedFile,
+            CloseOrchestrator.ActiveWriterCheck writerCheck) throws IOException {
         this.dataSource = dataSource;
         this.access = access;
         this.payments = payments;
@@ -159,6 +171,13 @@ final class InstitutionalOpsHandler {
         this.seedInfo = (seedFile != null && Files.isRegularFile(seedFile))
                 ? MAPPER.readTree(seedFile.toFile())
                 : MAPPER.createObjectNode();
+        this.writerCheck = writerCheck;
+    }
+
+    private void assertWriterActiveIfWrite(Connection conn, UUID runId, String method) throws SQLException {
+        if (writerCheck != null && !"GET".equals(method) && !"HEAD".equals(method)) {
+            writerCheck.assertActiveInTx(conn, runId);
+        }
     }
 
     boolean canHandle(String path) {
@@ -234,6 +253,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 Object result;
                 Matcher m;
                 if ("/v1/cards/authorizations".equals(path) && "POST".equals(method)) {
@@ -365,6 +385,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 Object result;
                 Matcher m;
                 if ("/v1/products/conv-loans".equals(path) && "POST".equals(method)) {
@@ -531,6 +552,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 Object result;
                 Matcher m;
                 if ("/v1/institutional/treasury/ladder".equals(path) && "GET".equals(method)) {
@@ -609,6 +631,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 Object result;
                 Matcher m;
                 if ("/v1/institutional/risk/evaluate".equals(path) && "POST".equals(method)) {
@@ -744,6 +767,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 if (path.startsWith("/v1/institutional/aml/")) {
                     // EG09: Strictly restricted to AML/Compliance; never reveal existence to ordinary staff/customers/executives.
                     Set<String> activeRoles = loadActivePersonRoles(conn, actor);
@@ -905,6 +929,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 Object result;
                 Matcher m;
                 if ("/v1/institutional/periods/open".equals(path) && "POST".equals(method)) {
@@ -990,6 +1015,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 if ("/v1/institutional/executive/overview".equals(path) && "GET".equals(method)) {
                     requireAnyRole(conn, actor, EXEC_OVERSIGHT_ROLES, corr);
                     ObjectNode out = buildExecutiveOverview(conn, actor.runId(), now);
@@ -1079,6 +1105,7 @@ final class InstitutionalOpsHandler {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
+                assertWriterActiveIfWrite(conn, actor.runId(), method);
                 if ("/v1/simulation/validate-manifest".equals(path) && "POST".equals(method)) {
                     ObjectNode val = validateManifestInput(body);
                     conn.commit();
@@ -1351,32 +1378,35 @@ final class InstitutionalOpsHandler {
         Matcher m;
         if ((m = P_INST_BY_CLIENT.matcher(path)).matches() && "GET".equals(method)) {
             String cid = InstitutionalServer.urlDecode(m.group(1));
+            UUID instId = null;
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement ps = conn.prepareStatement("""
-                         SELECT id, state, posted_journal, current_revision FROM payments.instruction
+                         SELECT id FROM payments.instruction
                          WHERE run = ? AND client_instruction_id = ? LIMIT 1
                          """)) {
                 ps.setObject(1, actor.runId());
                 ps.setString(2, cid);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode().put("found", false));
-                        return;
+                    if (rs.next()) {
+                        instId = (UUID) rs.getObject(1);
                     }
-                    UUID instId = (UUID) rs.getObject(1);
-                    PaymentContext rctx = PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant());
-                    Instruction inst = payments.getInstruction(rctx, instId);
-                    ObjectNode out = MAPPER.createObjectNode()
-                            .put("found", true)
-                            .put("status", inst.state())
-                            .put("instructionId", inst.instructionId());
-                    if (!inst.references().isEmpty()) {
-                        out.put("postingReference", inst.references().get(0));
-                    }
-                    InstitutionalServer.sendJson(ex, 200, out);
-                    return;
                 }
             }
+            if (instId == null) {
+                InstitutionalServer.sendJson(ex, 200, MAPPER.createObjectNode().put("found", false));
+                return;
+            }
+            PaymentContext rctx = PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant());
+            Instruction inst = payments.getInstruction(rctx, instId);
+            ObjectNode out = MAPPER.createObjectNode()
+                    .put("found", true)
+                    .put("status", inst.state())
+                    .put("instructionId", inst.instructionId());
+            if (!inst.references().isEmpty()) {
+                out.put("postingReference", inst.references().get(0));
+            }
+            InstitutionalServer.sendJson(ex, 200, out);
+            return;
         }
         JsonNode body = "POST".equals(method) ? InstitutionalServer.readJsonTree(ex) : MAPPER.createObjectNode();
         String key = InstitutionalServer.optionalIdempotencyKey(ex, "bff");
@@ -1527,7 +1557,6 @@ final class InstitutionalOpsHandler {
         }
         if ("/v1/p3/kiosk/withdraw".equals(path) && "POST".equals(method)) {
             String acctAlias = body.path("accountId").asText("hh-01-conv");
-            String resolvedRef = resolveAccountRefByAlias(actor.runId(), acctAlias);
             UUID atmId = UUID.fromString(seedInfo.path("atmBId").asText());
             UUID acctId = UUID.fromString(resolveAccountUuidStr(actor.runId(), acctAlias));
             long amt = Long.parseLong(body.path("amountPiastres").asText("50000"));
@@ -1535,8 +1564,10 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    assertWriterActiveIfWrite(conn, actor.runId(), method);
                     Set<String> callerRoles = loadActivePersonRoles(conn, actor);
                     if (hasAnyRole(callerRoles, NON_PAYMENT_ROLES) || !callerRoles.contains("INDIVIDUAL_CUSTOMER")) {
+                        conn.rollback();
                         InstitutionalServer.sendBilingualError(ex, 403, "KIOSK_ROLE_REQUIRED", corr,
                                 "Self-service ATM withdrawals require an active customer owner session.",
                                 "يتطلب السحب من الصراف الآلي جلسة عميل مالك للحساب.");
@@ -1547,7 +1578,7 @@ final class InstitutionalOpsHandler {
                         try (PreparedStatement ops = conn.prepareStatement("""
                                 SELECT 1 FROM accounts.party_link
                                 WHERE run = ? AND account = ? AND person = ? AND capacity = 'OWNER' AND until IS NULL
-                                LIMIT 1
+                                FOR SHARE
                                 """)) {
                             ops.setObject(1, actor.runId());
                             ops.setObject(2, acctId);
@@ -1558,12 +1589,14 @@ final class InstitutionalOpsHandler {
                         }
                     }
                     if (!isDirectOwner) {
+                        conn.rollback();
                         InstitutionalServer.sendBilingualError(ex, 403, "NOT_ACCOUNT_OWNER", corr,
                                 "ATM self-service withdrawal is restricted to the direct account owner.",
                                 "السحب الذاتي عبر الصراف الآلي مقصور على المالك المباشر للحساب.");
                         return;
                     }
-                    payments.getAccountPosition(PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant()), resolvedRef);
+                    RailsContext callerRctx = new RailsContext(actor.runId(), actor.actorId(), corr, key, actor.policy(), now.currentInstant());
+                    atm.checkBalance(conn, callerRctx, acctId);
                     RailsContext rctx = new RailsContext(actor.runId(), atmOpId, corr, key, actor.policy(), now.currentInstant());
                     AtmSessionView sess = atm.reserveDispense(conn, rctx, atmId, acctId, body.path("clientInstructionId").asText(key),
                             amt, now.currentInstant().plusSeconds(300));
@@ -1607,6 +1640,7 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    assertWriterActiveIfWrite(conn, actor.runId(), method);
                     requireAnyRole(conn, actor, Set.of("BRANCH_MANAGER", "HEAD_TELLER"), corr);
                     UUID relId = UUID.randomUUID();
                     try (PreparedStatement ps = conn.prepareStatement("""
@@ -1638,6 +1672,7 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    assertWriterActiveIfWrite(conn, actor.runId(), method);
                     requireAnyRole(conn, actor, Set.of("PAYMENT_OPERATOR", "BRANCH_MANAGER", "CONTROLLER", "HEAD_OF_RISK", "COMPLIANCE_OFFICER"), corr);
                     if ("TEST_SELF_GRANT_E16".equals(act)) {
                         conn.rollback();
@@ -1677,6 +1712,7 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    assertWriterActiveIfWrite(conn, actor.runId(), method);
                     if (isNonPaymentActor(conn, actor)) {
                         conn.rollback();
                         InstitutionalServer.sendBilingualError(ex, 403, "NON_PAYMENT_ROLE", corr,
@@ -1733,6 +1769,7 @@ final class InstitutionalOpsHandler {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 try {
+                    assertWriterActiveIfWrite(conn, actor.runId(), method);
                     requireAnyRole(conn, actor, Set.of("INDIVIDUAL_CUSTOMER", "PAYMENT_OPERATOR", "BRANCH_MANAGER"), corr);
                     try (PreparedStatement ps = conn.prepareStatement("""
                             INSERT INTO integration.channel_application
@@ -1955,7 +1992,7 @@ final class InstitutionalOpsHandler {
         }
 
         try (Connection conn = dataSource.getConnection()) {
-            try (PreparedStatement ps = conn.prepareStatement("SELECT id, code, kind, branch, balance FROM payments.cash_unit WHERE run = ? ORDER BY code")) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT id, code, kind, branch, balance FROM payments.cash_unit WHERE run = ? ORDER BY code LIMIT 50")) {
                 ps.setObject(1, actor.runId());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {

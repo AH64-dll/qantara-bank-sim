@@ -89,18 +89,24 @@ public final class PooledDataSource implements DataSource, AutoCloseable {
 
     /** Pre-warms up to {@code minIdle} connections once PostgreSQL is reachable. */
     public void warmUp() throws SQLException {
-        if (closed.get()) return;
-        for (int i = idleCount.get(); i < minIdle; i++) {
+        while (!closed.get() && idleCount.get() < minIdle) {
             if (!permits.tryAcquire()) break;
+            boolean added = false;
+            Connection raw = null;
             try {
-                Connection raw = openConfiguredConnection();
+                if (closed.get() || idleCount.get() >= minIdle) {
+                    break;
+                }
+                raw = openConfiguredConnection();
                 idle.offerFirst(new PooledEntry(raw, System.currentTimeMillis()));
                 idleCount.incrementAndGet();
-            } catch (SQLException ex) {
+                added = true;
+            } finally {
+                if (!added) {
+                    closeQuietly(raw);
+                }
                 permits.release();
-                throw ex;
             }
-            permits.release();
         }
     }
 
@@ -136,6 +142,7 @@ public final class PooledDataSource implements DataSource, AutoCloseable {
         borrowTotal.incrementAndGet();
 
         Connection raw = null;
+        boolean activeIncremented = false;
         boolean handoff = false;
         try {
             while (true) {
@@ -159,12 +166,25 @@ public final class PooledDataSource implements DataSource, AutoCloseable {
                 }
                 closeQuietly(entry.physical());
             }
+            if (!raw.getAutoCommit()) {
+                raw.setAutoCommit(true);
+            }
+            if (raw.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED) {
+                raw.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            }
+            if (raw.isReadOnly()) {
+                raw.setReadOnly(false);
+            }
             activeCount.incrementAndGet();
+            activeIncremented = true;
             Connection proxy = wrap(raw);
             handoff = true;
             return proxy;
         } finally {
             if (!handoff) {
+                if (activeIncremented) {
+                    activeCount.decrementAndGet();
+                }
                 closeQuietly(raw);
                 permits.release();
             }

@@ -75,7 +75,15 @@ public final class DayServer implements AutoCloseable {
     private static final Pattern P_PERIOD_CLOSE = Pattern.compile("^/v1/periods/([^/]+)/close$");
     private static final Pattern P_PERIOD_SNAPSHOT = Pattern.compile("^/v1/periods/([^/]+)/snapshot$");
 
-    private record PendingOidc(String verifier, String clientId, String returnTo, Instant expiresAt) {}
+    private record PendingOidc(
+            String verifier,
+            String clientId,
+            String returnTo,
+            String callbackUri,
+            String browserNonceHash,
+            String clientIp,
+            Instant expiresAt) {}
+    private record AuthContext(SessionStore.AuthenticatedActor actor, Instant bearerExpiresAt) {}
 
     private final DataSource dataSource;
     private final AccessService access;
@@ -214,49 +222,90 @@ public final class DayServer implements AutoCloseable {
         Map<String, String> query = parseQuery(ex.getRequestURI().getRawQuery());
         if ("/auth/login".equals(path) && "GET".equals(method)) {
             String client = query.getOrDefault("client", "bank-web");
+            if (!InstitutionalServer.OIDC_LOGIN_CLIENTS.contains(client)) {
+                sendError(ex, 400, "INVALID_OIDC_CLIENT", correlationId, false, List.of());
+                return;
+            }
+            Instant now = Instant.now();
+            oidcStates.entrySet().removeIf(e -> e.getValue().expiresAt().isBefore(now));
+            String clientIp = InstitutionalServer.resolveClientIp(ex);
+            long ipPendingCount = oidcStates.values().stream()
+                    .filter(p -> clientIp.equals(p.clientIp()))
+                    .count();
+            if (oidcStates.size() >= InstitutionalServer.MAX_OIDC_STATES
+                    || ipPendingCount >= InstitutionalServer.MAX_OIDC_STATES_PER_IP) {
+                ex.getResponseHeaders().set("Retry-After", "60");
+                sendError(ex, 429, "TOO_MANY_REQUESTS", correlationId, true, List.of());
+                return;
+            }
             String lang = "ar".equals(query.get("lang")) ? "ar" : "en";
-            String returnTo = sanitizeReturnTo(query.getOrDefault("returnTo", "/?lang=" + lang));
+            String returnTo = InstitutionalServer.sanitizeReturnTo(query.getOrDefault("returnTo", "/?lang=" + lang));
+            String callbackUri = InstitutionalServer.effectiveCallbackOrigin(ex, origin) + "/auth/callback";
             String state = randomUrlToken(24);
             String verifier = randomUrlToken(32);
             String challenge = base64UrlSha256(verifier);
-            oidcStates.put(state, new PendingOidc(verifier, client, returnTo, Instant.now().plusSeconds(300)));
-            String authUrl = keycloak.buildAuthorizeUrl(client, origin + "/auth/callback", state, challenge, lang);
+            String browserNonce = randomUrlToken(24);
+            String authUrl = keycloak.buildAuthorizeUrl(client, callbackUri, state, challenge, lang);
+            oidcStates.put(state, new PendingOidc(
+                    verifier, client, returnTo, callbackUri, base64UrlSha256(browserNonce), clientIp, now.plusSeconds(300)));
+            ex.getResponseHeaders().add("Set-Cookie",
+                    InstitutionalServer.oidcBindCookieHeader(ex, origin, browserNonce, 300));
             ex.getResponseHeaders().set("Location", authUrl);
             ex.getResponseHeaders().set("Cache-Control", "no-store");
+            InstitutionalServer.applySecurityHeaders(ex.getResponseHeaders(), false);
             ex.sendResponseHeaders(302, -1);
             return;
         }
         if ("/auth/callback".equals(path) && "GET".equals(method)) {
             String state = query.get("state");
             String code = query.get("code");
-            PendingOidc pending = state != null ? oidcStates.remove(state) : null;
-            if (pending == null || code == null || code.isBlank() || pending.expiresAt().isBefore(Instant.now())) {
+            String browserNonce = readCookie(ex.getRequestHeaders(), InstitutionalServer.OIDC_BIND_COOKIE);
+            PendingOidc pending = state != null ? oidcStates.get(state) : null;
+            Instant now = Instant.now();
+            boolean validNonce = pending != null && browserNonce != null && !browserNonce.isBlank()
+                    && MessageDigest.isEqual(
+                            base64UrlSha256(browserNonce).getBytes(StandardCharsets.UTF_8),
+                            pending.browserNonceHash().getBytes(StandardCharsets.UTF_8));
+            if (pending == null || pending.expiresAt().isBefore(now)) {
+                if (pending != null) oidcStates.remove(state, pending);
+                ex.getResponseHeaders().add("Set-Cookie",
+                        InstitutionalServer.oidcBindCookieHeader(ex, origin, "", 0));
                 sendError(ex, 400, "INVALID_OIDC_STATE", correlationId, false, List.of());
                 return;
             }
+            if (!validNonce || code == null || code.isBlank() || !oidcStates.remove(state, pending)) {
+                if (validNonce) {
+                    ex.getResponseHeaders().add("Set-Cookie",
+                            InstitutionalServer.oidcBindCookieHeader(ex, origin, "", 0));
+                }
+                sendError(ex, 400, "INVALID_OIDC_STATE", correlationId, false, List.of());
+                return;
+            }
+            ex.getResponseHeaders().add("Set-Cookie",
+                    InstitutionalServer.oidcBindCookieHeader(ex, origin, "", 0));
             KeycloakVerifier.VerifiedToken verified = keycloak.exchangeAuthorizationCode(
-                    pending.clientId(), code, origin + "/auth/callback", pending.verifier());
+                    pending.clientId(), code, pending.callbackUri(), pending.verifier());
             SessionStore.AuthenticatedActor actor = sessions.resolveSubject(verified.subject(), verified.clientId());
             String sessionToken = sessions.createSession(actor, verified.expiresAt());
-            ex.getResponseHeaders().add("Set-Cookie",
-                    SESSION_COOKIE + "=" + sessionToken + "; Path=/; HttpOnly; SameSite=Lax");
+            ex.getResponseHeaders().add("Set-Cookie", InstitutionalServer.sessionCookieHeader(ex, origin, sessionToken, -1));
             ex.getResponseHeaders().set("Location", pending.returnTo());
             ex.getResponseHeaders().set("Cache-Control", "no-store");
+            InstitutionalServer.applySecurityHeaders(ex.getResponseHeaders(), false);
             ex.sendResponseHeaders(302, -1);
             return;
         }
         if ("/auth/logout".equals(path) && "POST".equals(method)) {
-            enforceCookieOrigin(ex);
+            InstitutionalServer.enforceCookieOrigin(ex, origin, true);
             String raw = readCookie(ex.getRequestHeaders(), SESSION_COOKIE);
             if (raw != null) sessions.deleteSession(raw);
-            ex.getResponseHeaders().add("Set-Cookie",
-                    SESSION_COOKIE + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+            ex.getResponseHeaders().add("Set-Cookie", InstitutionalServer.sessionCookieHeader(ex, origin, "", 0));
             ex.getResponseHeaders().set("Cache-Control", "no-store");
+            InstitutionalServer.applySecurityHeaders(ex.getResponseHeaders(), false);
             ex.sendResponseHeaders(204, -1);
             return;
         }
         if ("/auth/me".equals(path) && "GET".equals(method)) {
-            SessionStore.AuthenticatedActor actor = authenticate(ex, false);
+            SessionStore.AuthenticatedActor actor = authenticate(ex, false).actor();
             sendJson(ex, 200, buildActorWorkspaceContext(actor, correlationId));
             return;
         }
@@ -266,12 +315,13 @@ public final class DayServer implements AutoCloseable {
     // ---- OpenAPI v1.1.0 Business Routes ----
 
     private void handleApi(HttpExchange ex, String method, String path, UUID correlationId) throws Exception {
-        boolean isWrite = "POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method);
-        SessionStore.AuthenticatedActor actor = authenticate(ex, isWrite);
+        boolean isWrite = "POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method);
+        AuthContext auth = authenticate(ex, isWrite);
+        SessionStore.AuthenticatedActor actor = auth.actor();
         ClockService.RunClock now = clock.current(actor.runId());
 
         if ("/v1/activity".equals(path) && "GET".equals(method)) {
-            handleActivitySse(ex, actor, correlationId);
+            handleActivitySse(ex, actor, auth.bearerExpiresAt(), correlationId);
             return;
         }
         if ("/v1/payroll".equals(path) && "POST".equals(method)) {
@@ -426,7 +476,8 @@ public final class DayServer implements AutoCloseable {
     }
 
     private void handleActivitySse(
-            HttpExchange ex, SessionStore.AuthenticatedActor actor, UUID correlationId) throws Exception {
+            HttpExchange ex, SessionStore.AuthenticatedActor actor, Instant bearerExpiresAt, UUID correlationId)
+            throws Exception {
         Map<String, String> q = parseQuery(ex.getRequestURI().getRawQuery());
         String lastId = ex.getRequestHeaders().getFirst("Last-Event-ID");
         if (lastId == null || lastId.isBlank()) {
@@ -442,9 +493,10 @@ public final class DayServer implements AutoCloseable {
         Headers h = ex.getResponseHeaders();
         h.set("Content-Type", "text/event-stream; charset=utf-8");
         h.set("Cache-Control", "no-store");
-        h.set("X-Content-Type-Options", "nosniff");
+        InstitutionalServer.applySecurityHeaders(h, false);
         ex.sendResponseHeaders(200, 0);
 
+        String cookie = bearerExpiresAt == null ? readCookie(ex.getRequestHeaders(), SESSION_COOKIE) : null;
         OutputStream os = ex.getResponseBody();
         try {
             if (simulateGap) {
@@ -456,7 +508,21 @@ public final class DayServer implements AutoCloseable {
             }
 
             long lastKeepalive = System.currentTimeMillis();
+            long lastAuthRecheck = System.currentTimeMillis();
             while (running) {
+                if (System.currentTimeMillis() - lastAuthRecheck >= 5000) {
+                    if (bearerExpiresAt != null && !Instant.now().isBefore(bearerExpiresAt)) {
+                        return;
+                    }
+                    if (cookie != null) {
+                        try {
+                            if (sessions.findSession(cookie).isEmpty()) return;
+                        } catch (SQLException ignored) {
+                            return;
+                        }
+                    }
+                    lastAuthRecheck = System.currentTimeMillis();
+                }
                 List<ActivityStreamService.ScopedEvent> batch = activity.pollAuthorized(actor, cursor, 50, correlationId);
                 for (ActivityStreamService.ScopedEvent ev : batch) {
                     cursor = Math.max(cursor, ev.cursor());
@@ -648,35 +714,30 @@ public final class DayServer implements AutoCloseable {
             return;
         }
         byte[] bytes = Files.readAllBytes(target);
-        ex.getResponseHeaders().set("Content-Type", contentType(target.getFileName().toString()));
-        ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        String ct = contentType(target.getFileName().toString());
+        ex.getResponseHeaders().set("Content-Type", ct);
+        InstitutionalServer.applySecurityHeaders(ex.getResponseHeaders(), ct.startsWith("text/html"));
         ex.sendResponseHeaders(200, bytes.length);
         if ("GET".equals(method)) ex.getResponseBody().write(bytes);
     }
 
     // ---- Auth, Parsing, Mapping Helpers ----
 
-    private SessionStore.AuthenticatedActor authenticate(HttpExchange ex, boolean isWrite) throws SQLException {
+    private AuthContext authenticate(HttpExchange ex, boolean isWrite) throws SQLException {
         String authHeader = ex.getRequestHeaders().getFirst("Authorization");
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring("Bearer ".length()).trim();
             KeycloakVerifier.VerifiedToken verified = keycloak.verifyAccessToken(token);
-            return sessions.resolveSubject(verified.subject(), verified.clientId());
+            return new AuthContext(sessions.resolveSubject(verified.subject(), verified.clientId()), verified.expiresAt());
         }
         String cookie = readCookie(ex.getRequestHeaders(), SESSION_COOKIE);
         if (cookie != null) {
-            if (isWrite) enforceCookieOrigin(ex);
-            return sessions.findSession(cookie)
+            if (isWrite) InstitutionalServer.enforceCookieOrigin(ex, origin, true);
+            SessionStore.AuthenticatedActor actor = sessions.findSession(cookie)
                     .orElseThrow(() -> new KeycloakVerifier.AuthException("Invalid or expired session"));
+            return new AuthContext(actor, null);
         }
         throw new KeycloakVerifier.AuthException("Authentication required");
-    }
-
-    private void enforceCookieOrigin(HttpExchange ex) {
-        String reqOrigin = ex.getRequestHeaders().getFirst("Origin");
-        if (reqOrigin != null && !reqOrigin.equals(origin)) {
-            throw new KeycloakVerifier.AuthException("Cross-origin session mutation blocked");
-        }
     }
 
     private String resolveAccountReference(UUID runId, String refOrUuid) throws SQLException {
@@ -728,7 +789,7 @@ public final class DayServer implements AutoCloseable {
         Headers h = ex.getResponseHeaders();
         h.set("Content-Type", "application/json; charset=utf-8");
         h.set("Cache-Control", "no-store");
-        h.set("X-Content-Type-Options", "nosniff");
+        InstitutionalServer.applySecurityHeaders(h, false);
         ex.sendResponseHeaders(status, bytes.length);
         ex.getResponseBody().write(bytes);
     }
@@ -784,11 +845,6 @@ public final class DayServer implements AutoCloseable {
 
     private static String urlDecode(String s) {
         return URLDecoder.decode(s, StandardCharsets.UTF_8);
-    }
-
-    private static String sanitizeReturnTo(String raw) {
-        if (raw == null || !raw.startsWith("/") || raw.startsWith("//")) return "/";
-        return raw;
     }
 
     private static String randomUrlToken(int bytes) {

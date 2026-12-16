@@ -20,20 +20,24 @@ spec:
         simulation: "true"
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/scheme: "https"
+        prometheus.io/port: "8443"
         prometheus.io/path: "/metrics"
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
-        fsGroup: 0
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tmp-vol
+          emptyDir: {}
       containers:
         - name: bank-server
           image: localhost/qantara-bank-server:r1
           imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 8080
-              name: http
           envFrom:
             - configMapRef:
                 name: bank-sim-config
@@ -44,18 +48,16 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-          livenessProbe:
-            httpGet:
-              path: /health
-              port: http
-            initialDelaySeconds: 15
-            periodSeconds: 10
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp-vol
+              mountPath: /tmp
           resources:
             requests:
               cpu: "1000m"
@@ -63,6 +65,54 @@ spec:
             limits:
               cpu: "4000m"
               memory: "4Gi"
+        - name: tls-gateway
+          image: localhost/qantara-bank-server:r1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /app/bin/qantara-tlsgateway
+            - --listen
+            - 0.0.0.0:8443
+            - --upstream
+            - http://127.0.0.1:8080
+            - --cert-dir
+            - /tmp/qantara-tls
+          ports:
+            - containerPort: 8443
+              name: https
+          envFrom:
+            - configMapRef:
+                name: bank-sim-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp-vol
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -74,6 +124,6 @@ spec:
   selector:
     app: qantara-bank-server
   ports:
-    - name: http
-      port: 80
-      targetPort: http
+    - name: https
+      port: 443
+      targetPort: https

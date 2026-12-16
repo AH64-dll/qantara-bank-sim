@@ -542,7 +542,12 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
 
     await signInP3(page, page.getByTestId("inst-signin-hor"));
     await page.waitForFunction(() => document.querySelector('[data-testid="active-session-bar"]')?.textContent?.includes("Head of Risk"));
+    const prevOut = (await page.getByTestId("inst-workspace-output").textContent()) ?? "";
     await clickAndAwaitJson(page, page.getByTestId("e09-risk-btn"), "/api/v1/institutional/risk/evaluate", 200);
+    await page.waitForFunction((p) => {
+      const cur = document.querySelector('[data-testid="inst-workspace-output"]')?.textContent ?? "";
+      return cur.length > 0 && cur !== p;
+    }, prevOut);
     await clickAndAwaitJson(page, page.getByTestId("e10-suppress-btn"), "/api/v1/institutional/risk/suppress", 403);
     await page.waitForFunction(() => document.querySelector('[data-testid="inst-workspace-output"]')?.textContent?.includes("403"));
     const supOut = (await page.getByTestId("inst-workspace-output").textContent()) ?? "";

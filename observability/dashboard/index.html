@@ -3,56 +3,124 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Qantara Live R1 Observability (SIMULATION)</title>
+  <title>Qantara Institutional Bank · Live Operations &amp; SLO Dashboard (SIMULATION)</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --surface: #111827;
-      --border: #1f2937;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --bad: #ef4444;
-      --accent: #38bdf8;
+      --bg: #F6F4EE;
+      --surface: #FFFFFF;
+      --subtle: #ECE8DF;
+      --navy: #0B1F2E;
+      --navy-soft: #132C40;
+      --teal: #0D4A52;
+      --gold: #C5933A;
+      --gold-soft: #FBF4E4;
+      --border: #D8D2C5;
+      --text: #102125;
+      --muted: #4F656B;
+      --ok-bg: #DCFCE7;
+      --ok-ink: #14532D;
+      --ok-bd: #15803D;
+      --bad-bg: #FEE2E2;
+      --bad-ink: #7F1D1D;
+      --bad-bd: #B91C1C;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-    .sim-banner { background: #b45309; color: #fff; padding: 10px 18px; font-weight: 700; text-align: center; font-size: 0.92rem; }
-    main { max-width: 1120px; margin: 0 auto; padding: 20px 18px 40px; }
-    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+    body { margin: 0; font-family: 'IBM Plex Sans Arabic', 'Noto Sans', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .sim-banner { background: #FEF3C7; color: #5C2D06; border-bottom: 2px solid #B45309; padding: 10px 18px; font-weight: 700; text-align: center; font-size: 0.9rem; }
+    .masthead { background: var(--navy); color: #F8F7F3; border-bottom: 3px solid var(--gold); padding: 16px 18px; }
+    .masthead__inner { max-width: 1160px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .crest { width: 42px; height: 42px; border-radius: 8px; background: var(--navy-soft); border: 1px solid var(--gold); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    button, .link-btn { min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: var(--text); font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
-    .card .label { font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
-    .card .val { font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .badge { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
-    .badge.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
-    .badge.bad { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }
-    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; overflow-x: auto; }
+    button, .link-btn { min-height: 44px; min-width: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.12); color: #FFFFFF; font-weight: 600; font-family: inherit; font-size: 0.9rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+    button:hover, .link-btn:hover { background: rgba(255,255,255,0.22); }
+    .btn-gold { background: var(--gold-soft); color: var(--navy); border-color: #E5C787; }
+    main { max-width: 1160px; margin: 0 auto; padding: 20px 18px 44px; }
+    .guide-banner { background: var(--surface); border: 1px solid var(--border); border-top: 4px solid var(--gold); border-radius: 12px; padding: 16px; margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
+    .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+    .guide-details { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+    .guide-details summary { cursor: pointer; font-weight: 700; color: var(--navy); min-height: 44px; display: flex; align-items: center; justify-content: space-between; }
+    .glossary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; margin-top: 8px; }
+    .glossary-item { background: var(--surface); border: 1px solid var(--border); border-inline-start: 3px solid var(--gold); border-radius: 6px; padding: 8px 10px; font-size: 0.82rem; color: var(--muted); }
+    .glossary-item strong { display: block; color: var(--navy); margin-bottom: 2px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--navy); border-radius: 12px; padding: 16px; box-shadow: 0 1px 2px rgba(16,33,37,0.06); }
+    .card .label { font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    .card .val { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--navy); }
+    .badge { display: inline-block; margin-top: 8px; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-bd); }
+    .badge.bad { background: var(--bad-bg); color: var(--bad-ink); border: 1px solid var(--bad-bd); }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--teal); border-radius: 12px; padding: 16px; margin-bottom: 16px; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
     th, td { text-align: start; padding: 10px 8px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; }
+    th { color: var(--muted); font-weight: 700; background: var(--bg); }
     .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
   </style>
 </head>
 <body>
   <div class="sim-banner" data-testid="obs-sim-banner">
-    SIMULATION · EG01 · Live R1 Telemetry (/metrics, /readyz) · محاكاة مصرفية افتراضية — مراقبة حية
+    SIMULATION · EG01 · Live R1 Telemetry (/metrics, /readyz) · محاكاة مصرفية افتراضية — لوحة المراقبة الرسمية
   </div>
-  <main>
-    <div class="topbar">
-      <div>
-        <h1 data-testid="obs-heading" style="margin:0;font-size:1.5rem;" data-en="Live Bank Operations &amp; SLO Dashboard" data-ar="لوحة المراقبة الحية ومؤشرات الأداء">Live Bank Operations &amp; SLO Dashboard</h1>
-        <div id="obs-meta" style="color:var(--muted);font-size:0.88rem;margin-top:4px;" class="mono" data-testid="obs-meta">...</div>
+
+  <header class="masthead">
+    <div class="masthead__inner">
+      <div class="brand">
+        <span class="crest" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+            <rect x="3" y="25" width="26" height="3" rx="1.5" fill="#C5933A" />
+            <path d="M5 23V16C5 9.925 9.925 5 16 5C22.075 5 27 9.925 27 16V23" stroke="#E5C787" stroke-width="2.6" stroke-linecap="round" />
+            <path d="M10.5 23V16.5C10.5 13.462 12.962 11 16 11C19.038 11 21.5 13.462 21.5 16.5V23" stroke="#C5933A" stroke-width="2.2" stroke-linecap="round" />
+            <circle cx="16" cy="7.5" r="1.8" fill="#FBF4E4" />
+          </svg>
+        </span>
+        <div>
+          <h1 data-testid="obs-heading" style="margin:0;font-size:1.35rem;" data-en="Live Bank Operations &amp; SLO Dashboard" data-ar="لوحة المراقبة الحية ومؤشرات الأداء">Live Bank Operations &amp; SLO Dashboard</h1>
+          <div id="obs-meta" style="color:#D7E2E7;font-size:0.84rem;margin-top:3px;" class="mono" data-testid="obs-meta">...</div>
+        </div>
       </div>
       <div class="actions">
         <a class="link-btn" href="/" data-en="Portal" data-ar="الرئيسية">Portal</a>
         <button type="button" id="refresh-btn" data-testid="obs-refresh-btn" data-en="Refresh Now" data-ar="تحديث الآن">Refresh Now</button>
-        <button type="button" id="lang-btn" data-testid="obs-lang-btn">العربية (AR)</button>
+        <button type="button" class="btn-gold" id="lang-btn" data-testid="obs-lang-btn">العربية (AR)</button>
       </div>
     </div>
+  </header>
+
+  <main>
+    <section class="guide-banner" data-testid="obs-guide-banner">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <strong style="color:var(--navy);" data-en="Observability &amp; Health Guide" data-ar="دليل فهم مؤشرات صحة البنك">Observability &amp; Health Guide</strong>
+        <span class="badge ok" style="margin:0;" data-en="Auto-refresh every 2s · Zero-PII Metrics" data-ar="تحديث تلقائي كل ثانيتين">Auto-refresh every 2s · Zero-PII Metrics</span>
+      </div>
+      <p style="margin:0;color:var(--muted);font-size:0.9rem;" data-en="Watch real-time bank health, response speed, database connection pool, live activity SSE delivery, and single-writer fencing lease without reading raw server logs." data-ar="راقب صحة الخادم وسرعة الاستجابة ومجمع قاعدة البيانات وبث الأحداث المباشر وعقد الكاتب الوحيد دون الحاجة لقراءة السجلات التقنية.">Watch real-time bank health, response speed, database connection pool, live activity SSE delivery, and single-writer fencing lease without reading raw server logs.</p>
+      <div class="guide-grid">
+        <details class="guide-details">
+          <summary data-en="3-Step Health Check Guide" data-ar="دليل الفحص السريع (٣ خطوات)">3-Step Health Check Guide</summary>
+          <ol style="margin:6px 0 2px;padding-inline-start:20px;font-size:0.86rem;">
+            <li data-en="Confirm Readiness shows READY (200) and writer active=1." data-ar="تأكد أن الجاهزية READY (200) وعقد الكاتب active=1.">Confirm Readiness shows READY (200) and writer active=1.</li>
+            <li data-en="Verify Technical 5xx Errors stay below 0.1% (4xx declines are normal policy rejections, not server crashes)." data-ar="تأكد أن أخطاء الخادم 5xx أقل من ٠٫١٪ (أما 4xx فهي رفض منطقي صحيح مثل منع الاعتماد الذاتي).">Verify Technical 5xx Errors stay below 0.1% (4xx declines are normal policy rejections, not server crashes).</li>
+            <li data-en="Inspect DB Pool &amp; SSE SLO badges to verify zero pool exhaustion and &gt;= 95% fast live delivery." data-ar="تحقق من شارات قاعدة البيانات والبث المباشر لضمان سرعة التسليم.">Inspect DB Pool &amp; SSE SLO badges to verify zero pool exhaustion and &gt;= 95% fast live delivery.</li>
+          </ol>
+        </details>
+        <details class="guide-details">
+          <summary data-en="Prometheus Metrics Glossary (all 12 core metrics)" data-ar="مسرد مقاييس Prometheus الاثني عشر">Prometheus Metrics Glossary (all 12 core metrics)</summary>
+          <div class="glossary-grid">
+            <div class="glossary-item"><strong class="mono">bank_http_requests_total</strong><span data-en="Total API &amp; UI requests served." data-ar="إجمالي طلبات الواجهة والخادم.">Total API &amp; UI requests served.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_http_request_duration_seconds</strong><span data-en="Response latency histogram (p50/p95/p99)." data-ar="توزيع زمن الاستجابة.">Response latency histogram (p50/p95/p99).</span></div>
+            <div class="glossary-item"><strong class="mono">bank_http_technical_errors_total</strong><span data-en="Unexpected HTTP 5xx server failures." data-ar="أخطاء الخادم التقنية غير المتوقعة.">Unexpected HTTP 5xx server failures.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_business_declines_total</strong><span data-en="Intentional ORG-1 rule denials (4xx)." data-ar="الرفض المنطقي المتعمد لقواعد العمل.">Intentional ORG-1 rule denials (4xx).</span></div>
+            <div class="glossary-item"><strong class="mono">bank_db_pool_active</strong><span data-en="Active PostgreSQL connections in use." data-ar="اتصالات قاعدة البيانات النشطة.">Active PostgreSQL connections in use.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_db_pool_borrow_timeouts_total</strong><span data-en="Requests delayed waiting for DB pool." data-ar="مهلات انتظار مجمع قاعدة البيانات.">Requests delayed waiting for DB pool.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_sse_active_connections</strong><span data-en="Connected live event streams." data-ar="تدفقات البث الحي المفتوحة.">Connected live event streams.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_sse_delivery_latency_seconds</strong><span data-en="Time from outbox event to SSE frame." data-ar="سرعة وصول الحدث المباشر للمتصفح.">Time from outbox event to SSE frame.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_writer_lease_active</strong><span data-en="1 when this server holds active writer lease." data-ar="١ عندما يملك الخادم عقد الكاتب النشط.">1 when this server holds active writer lease.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_writer_fencing_token</strong><span data-en="Monotonic fencing epoch against split-brain." data-ar="رقم حقبة العزل ضد تعدد الكتّاب.">Monotonic fencing epoch against split-brain.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_writer_fenced_rejections_total</strong><span data-en="Writes blocked from fenced stale instances." data-ar="عمليات الكتابة المرفوضة من خادم معزول.">Writes blocked from fenced stale instances.</span></div>
+            <div class="glossary-item"><strong class="mono">bank_outbox_latest_seq</strong><span data-en="Latest ordered activity outbox sequence." data-ar="آخر رقم تسلسلي في سجل الأحداث.">Latest ordered activity outbox sequence.</span></div>
+          </div>
+        </details>
+      </div>
+    </section>
 
     <section class="cards">
       <div class="card">
@@ -66,7 +134,7 @@
         <div class="label mono" id="val-rps" data-testid="obs-rps" style="margin-top:6px;">—</div>
       </div>
       <div class="card">
-        <div class="label" data-en="Technical 5xx Errors (< 0.1%)" data-ar="الأخطاء التقنية (< ٠٫١٪)">Technical 5xx Errors (&lt; 0.1%)</div>
+        <div class="label" data-en="Technical 5xx Errors (&lt; 0.1%)" data-ar="الأخطاء التقنية (&lt; ٠٫١٪)">Technical 5xx Errors (&lt; 0.1%)</div>
         <div class="val" id="val-tech-err" data-testid="obs-tech-err">—</div>
         <div class="badge ok" id="badge-slo-err">SLO</div>
       </div>
@@ -80,7 +148,7 @@
         <div class="label mono" id="val-pool-to" style="margin-top:6px;">timeouts: 0</div>
       </div>
       <div class="card">
-        <div class="label" data-en="Live SSE &amp; <= 2s Ratio (>= 95%)" data-ar="البث الحي والالتزام <= ٢ ث">Live SSE &amp; &lt;= 2s Ratio (&gt;= 95%)</div>
+        <div class="label" data-en="Live SSE &amp; &lt;= 2s Ratio (&gt;= 95%)" data-ar="البث الحي والالتزام &lt;= ٢ ث">Live SSE &amp; &lt;= 2s Ratio (&gt;= 95%)</div>
         <div class="val mono" id="val-sse" data-testid="obs-sse">—</div>
         <div class="badge ok" id="badge-slo-sse">SLO</div>
       </div>
@@ -106,225 +174,6 @@
     </section>
   </main>
 
-  <script>
-    (function () {
-      var urlLang = new URLSearchParams(window.location.search).get("lang");
-      var lang = urlLang === "ar" ? "ar" : "en";
-      var prevReqs = null;
-      var prevAt = null;
-      var lastData = null;
-
-      function fmtNum(n, digits) {
-        if (n === null || n === undefined || Number.isNaN(n)) return "—";
-        var loc = lang === "ar" ? "ar-EG" : "en-US";
-        return new Intl.NumberFormat(loc, {
-          minimumFractionDigits: digits || 0,
-          maximumFractionDigits: digits || 0
-        }).format(n);
-      }
-
-      function applyLang() {
-        document.documentElement.lang = lang === "ar" ? "ar-EG" : "en";
-        document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-        document.querySelectorAll("[data-en][data-ar]").forEach(function (el) {
-          el.textContent = el.getAttribute(lang === "ar" ? "data-ar" : "data-en");
-        });
-        document.getElementById("lang-btn").textContent = lang === "ar" ? "English (EN)" : "العربية (AR)";
-        if (lastData) render(lastData);
-      }
-
-      function parseProm(text) {
-        var gauges = {};
-        var reqByRoute = {};
-        var totalReqs = 0;
-        var latBuckets = {};
-        var latCount = 0;
-        var latSum = 0;
-        var routeSum = {};
-        var routeCnt = {};
-        var sseBuckets = {};
-        var sseCount = 0;
-        var declines = {};
-        var buildLabels = "";
-
-        text.split("\n").forEach(function (line) {
-          if (!line || line[0] === "#") return;
-          var sp = line.lastIndexOf(" ");
-          if (sp < 0) return;
-          var val = Number(line.slice(sp + 1));
-          var head = line.slice(0, sp);
-          var br = head.indexOf("{");
-          var name = br >= 0 ? head.slice(0, br) : head;
-          var lblRaw = br >= 0 ? head.slice(br + 1, head.lastIndexOf("}")) : "";
-          var labels = {};
-          if (lblRaw) {
-            var re = /([a-zA-Z0-9_]+)="((?:\\"|[^"])*)"/g;
-            var m;
-            while ((m = re.exec(lblRaw)) !== null) {
-              labels[m[1]] = m[2];
-            }
-          }
-          if (name === "bank_build_info") buildLabels = lblRaw;
-          else if (name === "bank_http_requests_total") {
-            totalReqs += val;
-            var r = labels.route || "other";
-            reqByRoute[r] = (reqByRoute[r] || 0) + val;
-          } else if (name === "bank_http_request_duration_seconds_bucket") {
-            var le = labels.le || "+Inf";
-            latBuckets[le] = (latBuckets[le] || 0) + val;
-          } else if (name === "bank_http_request_duration_seconds_count") {
-            latCount += val;
-            var r2 = labels.route || "other";
-            routeCnt[r2] = (routeCnt[r2] || 0) + val;
-          } else if (name === "bank_http_request_duration_seconds_sum") {
-            latSum += val;
-            var r3 = labels.route || "other";
-            routeSum[r3] = (routeSum[r3] || 0) + val;
-          } else if (name === "bank_sse_delivery_latency_seconds_bucket") {
-            var le2 = labels.le || "+Inf";
-            sseBuckets[le2] = (sseBuckets[le2] || 0) + val;
-          } else if (name === "bank_sse_delivery_latency_seconds_count") {
-            sseCount += val;
-          } else if (name === "bank_business_declines_total") {
-            declines[labels.code || "UNKNOWN"] = val;
-          } else {
-            gauges[name] = val;
-          }
-        });
-        return {
-          gauges: gauges,
-          reqByRoute: reqByRoute,
-          totalReqs: totalReqs,
-          latBuckets: latBuckets,
-          latCount: latCount,
-          latSum: latSum,
-          routeSum: routeSum,
-          routeCnt: routeCnt,
-          sseBuckets: sseBuckets,
-          sseCount: sseCount,
-          declines: declines,
-          buildLabels: buildLabels
-        };
-      }
-
-      function quantileMs(buckets, total, q) {
-        if (!total || total <= 0) return 0;
-        var target = total * q;
-        var keys = Object.keys(buckets).filter(function (k) { return k !== "+Inf"; })
-          .map(Number).sort(function (a, b) { return a - b; });
-        var prevBound = 0;
-        var prevCount = 0;
-        for (var i = 0; i < keys.length; i++) {
-          var b = keys[i];
-          var c = buckets[String(b)] || 0;
-          if (c >= target) {
-            var span = Math.max(c - prevCount, 1);
-            var frac = (target - prevCount) / span;
-            return (prevBound + frac * (b - prevBound)) * 1000;
-          }
-          prevBound = b;
-          prevCount = c;
-        }
-        return (keys.length ? keys[keys.length - 1] : 5.0) * 1000;
-      }
-
-      function render(data) {
-        lastData = data;
-        var rdy = data.ready;
-        var p = data.prom;
-        var now = Date.now();
-        var rps = 0;
-        if (prevReqs !== null && prevAt !== null && now > prevAt && p.totalReqs >= prevReqs) {
-          rps = (p.totalReqs - prevReqs) / ((now - prevAt) / 1000);
-        }
-        prevReqs = p.totalReqs;
-        prevAt = now;
-
-        document.getElementById("obs-meta").textContent =
-          "env=" + (rdy.envLabel || "SIM") + " · profile=" + (rdy.profile || "local") +
-          " · outbox_seq=" + (p.gauges.bank_outbox_latest_seq || 0);
-
-        document.getElementById("val-ready").textContent = rdy.ready
-          ? (lang === "ar" ? "جاهز (200)" : "READY (200)")
-          : (lang === "ar" ? "معزول / غير جاهز" : "NOT READY (503)");
-        var leaseEl = document.getElementById("badge-lease");
-        leaseEl.textContent = "token=" + (p.gauges.bank_writer_fencing_token || 0) +
-          " · active=" + (p.gauges.bank_writer_lease_active || 0);
-        leaseEl.className = "badge " + (rdy.ready ? "ok" : "bad");
-
-        document.getElementById("val-reqs").textContent = fmtNum(p.totalReqs, 0);
-        document.getElementById("val-rps").textContent = fmtNum(rps, 1) + " req/s";
-
-        var techErrs = p.gauges.bank_http_technical_errors_total || 0;
-        var errRate = p.totalReqs > 0 ? (techErrs / p.totalReqs) * 100 : 0;
-        document.getElementById("val-tech-err").textContent =
-          fmtNum(techErrs, 0) + " (" + fmtNum(errRate, 3) + "%)";
-        var sloErr = document.getElementById("badge-slo-err");
-        sloErr.className = "badge " + (errRate <= 0.1 ? "ok" : "bad");
-        sloErr.textContent = errRate <= 0.1 ? "SLO PASS (<0.1%)" : "SLO BREACH";
-
-        var p50 = quantileMs(p.latBuckets, p.latCount, 0.5);
-        var p95 = quantileMs(p.latBuckets, p.latCount, 0.95);
-        var p99 = quantileMs(p.latBuckets, p.latCount, 0.99);
-        document.getElementById("val-lat").textContent =
-          fmtNum(p50, 1) + " / " + fmtNum(p95, 1) + " / " + fmtNum(p99, 1) + " ms";
-
-        document.getElementById("val-pool").textContent =
-          fmtNum(p.gauges.bank_db_pool_active || 0, 0) + " / " +
-          fmtNum(p.gauges.bank_db_pool_idle || 0, 0) + " / " +
-          fmtNum(p.gauges.bank_db_pool_max || 0, 0);
-        document.getElementById("val-pool-to").textContent =
-          "timeouts: " + fmtNum(p.gauges.bank_db_pool_borrow_timeouts_total || 0, 0);
-
-        var sseConn = p.gauges.bank_sse_active_connections || 0;
-        var within2 = p.sseBuckets["2.0"] || p.sseCount;
-        var ssePct = p.sseCount > 0 ? (within2 / p.sseCount) * 100 : 100;
-        document.getElementById("val-sse").textContent =
-          fmtNum(sseConn, 0) + " · " + fmtNum(ssePct, 1) + "%";
-        var sloSse = document.getElementById("badge-slo-sse");
-        sloSse.className = "badge " + (ssePct >= 95 ? "ok" : "bad");
-        sloSse.textContent = ssePct >= 95 ? "SLO PASS (>=95%)" : "SLO BREACH";
-
-        var tbody = document.getElementById("routes-tbody");
-        tbody.innerHTML = "";
-        Object.keys(p.reqByRoute).sort().forEach(function (route) {
-          var tr = document.createElement("tr");
-          var cnt = p.routeCnt[route] || 0;
-          var avg = cnt > 0 ? ((p.routeSum[route] || 0) / cnt) * 1000 : 0;
-          tr.innerHTML = "<td class=\"mono\">" + route + "</td><td class=\"mono\">" +
-            fmtNum(p.reqByRoute[route], 0) + "</td><td class=\"mono\">" + fmtNum(avg, 2) + "</td>";
-          tbody.appendChild(tr);
-        });
-
-        var decKeys = Object.keys(p.declines).sort();
-        document.getElementById("declines-list").textContent = decKeys.length
-          ? decKeys.map(function (k) { return k + "=" + p.declines[k]; }).join("  ·  ")
-          : (lang === "ar" ? "لا يوجد" : "None recorded");
-      }
-
-      async function poll() {
-        try {
-          var [readyRes, metricsRes] = await Promise.all([
-            fetch("/readyz", { cache: "no-store" }),
-            fetch("/metrics", { cache: "no-store" })
-          ]);
-          var readyJson = await readyRes.json();
-          var metricsText = await metricsRes.text();
-          render({ ready: readyJson, prom: parseProm(metricsText) });
-        } catch (err) {
-          document.getElementById("obs-meta").textContent = "poll error: " + String(err);
-        }
-      }
-
-      document.getElementById("lang-btn").addEventListener("click", function () {
-        lang = lang === "ar" ? "en" : "ar";
-        applyLang();
-      });
-      document.getElementById("refresh-btn").addEventListener("click", poll);
-      applyLang();
-      poll();
-      setInterval(poll, 2000);
-    })();
-  </script>
+  <script src="/observability/app.js"></script>
 </body>
 </html>

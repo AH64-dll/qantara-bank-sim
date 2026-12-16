@@ -296,6 +296,14 @@ export function OversightApp() {
 
       <header className="topbar">
         <nav className="cluster" aria-label="Oversight portals">
+          <span className="brand-crest" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+              <rect x="3" y="25" width="26" height="3" rx="1.5" fill="#C5933A" />
+              <path d="M5 23V16C5 9.925 9.925 5 16 5C22.075 5 27 9.925 27 16V23" stroke="#E5C787" strokeWidth="2.6" strokeLinecap="round" />
+              <path d="M10.5 23V16.5C10.5 13.462 12.962 11 16 11C19.038 11 21.5 13.462 21.5 16.5V23" stroke="#C5933A" strokeWidth="2.2" strokeLinecap="round" />
+              <circle cx="16" cy="7.5" r="1.8" fill="#FBF4E4" />
+            </svg>
+          </span>
           <div className="cluster" role="tablist" aria-label="Oversight views">
             <button
               type="button"
@@ -344,6 +352,35 @@ export function OversightApp() {
       </header>
 
       <main id="main-content" className="page-shell">
+        <section className="guide-banner no-print" aria-label={t(mode === "executive" ? "guide.x01.title" : "guide.v01.title")} data-testid="oversight-guide-banner">
+          <div className="guide-banner__head">
+            <h2 className="guide-banner__title">{t(mode === "executive" ? "guide.x01.title" : "guide.v01.title")}</h2>
+            <span className="guide-banner__badge">{t("guide.badge")}</span>
+          </div>
+          <p className="guide-banner__desc">{t(mode === "executive" ? "guide.x01.summary" : "guide.v01.summary")}</p>
+          <div className="grid-2">
+            <details className="guide-details">
+              <summary>{t("guide.stepsTitle")}</summary>
+              <ol className="guide-steps">
+                <li>{t(mode === "executive" ? "guide.x01.s1" : "guide.v01.s1")}</li>
+                <li>{t(mode === "executive" ? "guide.x01.s2" : "guide.v01.s2")}</li>
+                <li>{t(mode === "executive" ? "guide.x01.s3" : "guide.v01.s3")}</li>
+              </ol>
+            </details>
+            <details className="guide-details">
+              <summary>{t("guide.glossaryTitle")}</summary>
+              <div className="glossary-grid">
+                <article className="glossary-item"><strong>{t("glossary.lcrName")}</strong><span>{t("glossary.lcrDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.nsfrName")}</strong><span>{t("glossary.nsfrDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.dualBookName")}</strong><span>{t("glossary.dualBookDef")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.eg05Name")}</strong><span>{t("glossary.eg05Def")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.eg08Name")}</strong><span>{t("glossary.eg08Def")}</span></article>
+                <article className="glossary-item"><strong>{t("glossary.snapshotName")}</strong><span>{t("glossary.snapshotDef")}</span></article>
+              </div>
+            </details>
+          </div>
+        </section>
+
         {errorBanner && (
           <div role="alert" className="alert alert--danger" data-testid="oversight-error-banner">
             {errorBanner}

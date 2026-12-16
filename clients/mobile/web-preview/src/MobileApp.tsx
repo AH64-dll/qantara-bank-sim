@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { P3Provider, useP3 } from "@web-apps/P3Context.js";
+import { SectionIntro } from "@web-apps/GuideKit.js";
 import { Bidi, P3Shell } from "@web-apps/P3Shell.js";
 import { PersonalBankingApp } from "@web-apps/apps/PersonalBankingApp.js";
 import { CorporateBankingApp } from "@web-apps/apps/CorporateBankingApp.js";
@@ -51,6 +52,7 @@ function MobileContent() {
           <span className="mobile-platform-badge">
             {t("nav.mobileParityTarget")}: <Bidi mono>{platform.toUpperCase()}</Bidi>
           </span>
+          <SectionIntro textKey="guide.mobile.intro" />
         </div>
         {mode === "personal" ? <PersonalBankingApp /> : <CorporateBankingApp />}
       </P3Shell>

@@ -52,6 +52,15 @@ public final class CloseOrchestrator implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final List<Book> ACTIVE_BOOKS = List.of(Book.CONV, Book.ISL);
 
+    @FunctionalInterface
+    public interface ActiveWriterCheck {
+        void assertActive(UUID runId) throws SQLException;
+
+        default void assertActiveInTx(Connection tx, UUID runId) throws SQLException {
+            assertActive(runId);
+        }
+    }
+
     private final DataSource dataSource;
     private final AccessService access;
     private final CommandStore commandStore;
@@ -59,6 +68,7 @@ public final class CloseOrchestrator implements AutoCloseable {
     private final CloseSigner signer;
     private final boolean pauseAfterRoll;
     private final long sealDelayMs;
+    private final ActiveWriterCheck activeWriterCheck;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public CloseOrchestrator(
@@ -68,6 +78,17 @@ public final class CloseOrchestrator implements AutoCloseable {
             CloseSigner signer,
             boolean pauseAfterRoll,
             long sealDelayMs) {
+        this(dataSource, access, clock, signer, pauseAfterRoll, sealDelayMs, runId -> {});
+    }
+
+    public CloseOrchestrator(
+            DataSource dataSource,
+            AccessService access,
+            ClockService clock,
+            CloseSigner signer,
+            boolean pauseAfterRoll,
+            long sealDelayMs,
+            ActiveWriterCheck activeWriterCheck) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.access = Objects.requireNonNull(access, "access");
         this.commandStore = new CommandStore(dataSource);
@@ -75,6 +96,7 @@ public final class CloseOrchestrator implements AutoCloseable {
         this.signer = Objects.requireNonNull(signer, "signer");
         this.pauseAfterRoll = pauseAfterRoll;
         this.sealDelayMs = Math.max(0L, sealDelayMs);
+        this.activeWriterCheck = activeWriterCheck != null ? activeWriterCheck : runId -> {};
     }
 
     /** Resume any durable ROLLED close jobs left over from a prior crash or restart. */
@@ -128,6 +150,7 @@ public final class CloseOrchestrator implements AutoCloseable {
 
         CommandStore.Result res = commandStore.run(key, input,
                 tx -> {
+                    activeWriterCheck.assertActiveInTx(tx, principal.runId());
                     ClockService.RunClock now = clock.current(tx, principal.runId());
                     access.authorize(tx, AccessRequest.of(
                             principal.runId(), principal.actorId(),
@@ -135,6 +158,7 @@ public final class CloseOrchestrator implements AutoCloseable {
                             "PERIOD", periodId, null, null, null, now.currentInstant(), correlationId, false));
                 },
                 tx -> {
+                    activeWriterCheck.assertActiveInTx(tx, principal.runId());
                     ClockService.RunClock now = clock.current(tx, principal.runId());
                     PeriodRecord period = PeriodService.getPeriod(tx, principal.runId(), periodId)
                             .orElseThrow(() -> new AccountingException(
@@ -217,10 +241,12 @@ public final class CloseOrchestrator implements AutoCloseable {
 
     /** Execute durable step 2 (reconcile, seal, sign canonical CloseSnapshot, persist immutably). */
     public CloseSnapshot sealPeriodJob(UUID runId, UUID periodId) throws SQLException, IOException, GeneralSecurityException {
+        activeWriterCheck.assertActive(runId);
         try (Connection tx = dataSource.getConnection()) {
             tx.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             tx.setAutoCommit(false);
             try {
+                activeWriterCheck.assertActiveInTx(tx, runId);
                 CloseJobRow job = findCloseJob(tx, runId, periodId, true)
                         .orElseThrow(() -> new IllegalStateException("Close job not found for period " + periodId));
 
