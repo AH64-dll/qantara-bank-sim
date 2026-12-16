@@ -8,9 +8,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 export EVIDENCE=${EVIDENCE:-"evidence/I2/$(date -u +%Y%m%dT%H%M%SZ)-$$"}
 mkdir -p "$ROOT_DIR/$EVIDENCE"
 
-for tool in java go node npm python3 cargo rustc podman pdftotext sha256sum openssl curl; do
+for tool in java go node npm python3 cargo rustc pdftotext sha256sum openssl curl; do
   command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite $tool" >&2; exit 2; }
 done
+if ! (command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1) && ! command -v podman >/dev/null 2>&1; then
+  echo "UNAVAILABLE: Missing prerequisite docker compose or podman" >&2
+  exit 2
+fi
 
 for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview clients/oversight clients/controller; do
   [[ -f "$ROOT_DIR/$pkg/package.json" && -f "$ROOT_DIR/$pkg/package-lock.json" ]] || {
@@ -38,7 +42,7 @@ EVIDENCE="$ROOT_DIR/$EVIDENCE/day" ./acceptance/I2/day 2>&1 | tee "$ROOT_DIR/$EV
 # 5. Locked offline dependency install, typecheck, unit tests & production builds for all 6 client packages
 for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview clients/oversight clients/controller; do
   pushd "$ROOT_DIR/$pkg" >/dev/null
-  npm ci --ignore-scripts --no-audit --no-fund --offline
+  npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
   if [[ "$pkg" == "clients/oversight" || "$pkg" == "clients/controller" ]]; then
     npm run test 2>&1 | tee "$ROOT_DIR/$EVIDENCE/$(basename "$pkg")-unit.log"
   elif [[ "$pkg" == "clients/web/apps" ]]; then

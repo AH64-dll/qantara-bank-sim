@@ -32,7 +32,7 @@ python3 acceptance/P3/check_p3_channels.py
 # 2. Locked offline install, strict typecheck, unit tests, and production builds for all 4 client bundles
 for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview; do
   pushd "$ROOT_DIR/$pkg" >/dev/null
-  npm ci --ignore-scripts --no-audit --no-fund --offline
+  npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
   npm run typecheck
   if [[ "$pkg" == "clients/web/apps" ]]; then
     npm run test:unit 2>&1 | tee "$ROOT_DIR/$EVIDENCE/web-apps-unit.log"

@@ -48,6 +48,13 @@ load_env() {
     export "$key=$value"
   done < "$STATE_DIR/private.env"
   export BANK_RUNTIME_DIR="$RUNTIME_DIR"
+  local host_uid host_gid
+  host_uid="$(id -u)"
+  host_gid="$(id -g)"
+  if [[ "$host_uid" -ne 0 ]]; then
+    export BANK_RUN_UID="$host_uid"
+    export BANK_RUN_GID="$host_gid"
+  fi
 }
 
 stack() {

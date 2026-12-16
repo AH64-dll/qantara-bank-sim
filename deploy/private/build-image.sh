@@ -3,8 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT_DIR="$PWD"
 
-export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
-export PATH="$JAVA_HOME/bin:$PATH"
+if [[ -z "${JAVA_HOME:-}" ]]; then
+  for path in /usr/lib/jvm/java-21* "$HOME"/tools/jdk-21* "$HOME"/jdks/jdk-21*; do
+    if [[ -x "$path/bin/javac" ]]; then export JAVA_HOME="$path"; break; fi
+  done
+fi
+if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 
 TAG="r1"
 BUILD_CLIENTS=false
@@ -38,7 +42,7 @@ for spec in "${CLIENT_DIRS[@]}"; do
   if [[ "$BUILD_CLIENTS" == true || ! -d "$ROOT_DIR/$pkg/dist" ]]; then
     pushd "$ROOT_DIR/$pkg" >/dev/null
     if [[ ! -d node_modules ]]; then
-      npm ci --ignore-scripts --no-audit --no-fund --offline
+      npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
     fi
     npm run build
     popd >/dev/null
@@ -68,16 +72,21 @@ done
 cp -a "$ROOT_DIR/observability/dashboard/." "$STAGE/static/observability/"
 cp "$ROOT_DIR/deploy/config/profile.schema.json" "$STAGE/config/"
 
-if command -v podman >/dev/null 2>&1; then
-  podman build --format docker --pull=never -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
-  IMG_ID=$(podman image inspect "$IMAGE_REF" --format '{{.Id}}')
-  IMG_USER=$(podman image inspect "$IMAGE_REF" --format '{{.Config.User}}')
-elif command -v docker >/dev/null 2>&1; then
-  docker build --pull=false -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
+BASE_IMAGE="quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007"
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  PULL_FLAGS=()
+  if docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+    PULL_FLAGS=(--pull=false)
+  fi
+  docker build "${PULL_FLAGS[@]}" -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
   IMG_ID=$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')
   IMG_USER=$(docker image inspect "$IMAGE_REF" --format '{{.Config.User}}')
+elif command -v podman >/dev/null 2>&1; then
+  podman build --format docker --pull=missing -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
+  IMG_ID=$(podman image inspect "$IMAGE_REF" --format '{{.Id}}')
+  IMG_USER=$(podman image inspect "$IMAGE_REF" --format '{{.Config.User}}')
 else
-  echo "UNAVAILABLE: neither podman nor docker found" >&2
+  echo "UNAVAILABLE: neither docker nor podman found" >&2
   exit 2
 fi
 

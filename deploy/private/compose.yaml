@@ -42,6 +42,7 @@ services:
       - ../local/bank-realm.json:/opt/keycloak/data/import/bank-sim-realm.json:ro,z
   bank:
     image: ${BANK_SERVER_IMAGE:-localhost/qantara-bank-server:r1}
+    user: "${BANK_RUN_UID:-1000}:${BANK_RUN_GID:-1000}"
     depends_on:
       - db
       - identity

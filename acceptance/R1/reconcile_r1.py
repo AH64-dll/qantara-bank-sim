@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -30,16 +31,29 @@ def read_password(env_file: Path) -> str:
     sys.exit(f"Password not found in {env_file}")
 
 
+def detect_container_cli() -> str:
+    if shutil.which("docker"):
+        docker_ok = subprocess.run(
+            ["docker", "compose", "version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if docker_ok:
+            return "docker"
+    if shutil.which("podman"):
+        return "podman"
+    return "docker"
+
+
 def run_psql(args: argparse.Namespace, password: str, sql: str) -> str:
+    cli = detect_container_cli()
     if args.psql_container:
-        cli = "podman" if os.system("command -v podman >/dev/null 2>&1") == 0 else "docker"
         cmd = [
             cli, "exec", "-i", args.psql_container,
             "psql", "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-U", args.db_user, "-d", args.db_name,
         ]
         res = subprocess.run(cmd, input=sql, text=True, capture_output=True)
     else:
-        cli = "podman" if os.system("command -v podman >/dev/null 2>&1") == 0 else "docker"
         env = dict(os.environ, PGPASSWORD=password)
         cmd = [
             cli, "run", "--rm", "-i", "--network=host", "-e", "PGPASSWORD",
