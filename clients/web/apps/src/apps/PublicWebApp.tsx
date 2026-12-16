@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useP3 } from "../P3Context.js";
 import { p3Api } from "../p3api.js";
-import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
+import { ChannelGuideBanner, QaOnlySection, SectionIntro, WorkspaceTabs, useQaMode } from "../GuideKit.js";
 import { Bidi, Money } from "../P3Shell.js";
 
 export function PublicWebApp() {
   const { locale, session, overview, t, signInAs, refreshState, announce } = useP3();
+  const [qaMode] = useQaMode();
+  const [tab, setTab] = useState<"products" | "apply">("products");
   const [applicantName, setApplicantName] = useState("Nadia Hassan El-Masry");
   const [ownershipSummary, setOwnershipSummary] = useState("100% beneficial owner (individual, ORG-1)");
   const [division, setDivision] = useState<"CONV" | "ISL">("CONV");
@@ -44,14 +46,17 @@ export function PublicWebApp() {
         stepKeys={["guide.public.s1", "guide.public.s2", "guide.public.s3"]}
         testId="public-guide-banner"
       />
-      <SectionJumpBar
-        items={[
-          { href: "#w01-heading", label: t("guide.public.jumpW01") },
-          { href: "#w02-heading", label: t("guide.public.jumpW02") }
+      <WorkspaceTabs
+        tabs={[
+          { id: "products", label: locale === "ar" ? "الحسابات والمنتجات" : "Accounts & Products" },
+          { id: "apply", label: locale === "ar" ? "فتح حساب جديد" : "Open an Account" }
         ]}
-        testId="public-jump-bar"
+        activeId={tab}
+        onSelect={(id) => setTab(id as "products" | "apply")}
+        testId="public-tabs"
       />
 
+      {(qaMode || tab === "products") && (
       <section className="card" aria-labelledby="w01-heading">
         <h2 id="w01-heading" className="card__title">
           {t("w01.title")}
@@ -75,20 +80,34 @@ export function PublicWebApp() {
           </article>
         </div>
 
-        <div className="alert alert--warning" data-testid="w01-expired-offer">
-          <div className="card__header">
-            <strong>{t("w01.expiredTitle")}</strong>
-            <span className="status-badge status-badge--REJECTED">{t("w01.expiredBadge")}</span>
-          </div>
-          <p style={{ margin: 0 }}>{t("w01.expiredReason")}</p>
-          <div>
-            <button type="button" className="btn" disabled data-testid="w01-expired-apply-btn">
-              {t("w01.expiredBadge")}
-            </button>
-          </div>
+        <div className="cluster no-print" style={{ marginTop: "0.5rem" }}>
+          <button type="button" className="btn btn--primary" onClick={() => setTab("apply")}>
+            {locale === "ar" ? "ابدأ طلب فتح حساب الآن" : "Apply for an Account"}
+          </button>
         </div>
-      </section>
 
+        <QaOnlySection
+          titleEn="QA Verification: Expired Offer Blocking"
+          titleAr="اختبار التحقق: حظر العروض المنتهية تلقائياً"
+          testId="w01-qa-expired-section"
+        >
+          <div className="alert alert--warning" data-testid="w01-expired-offer">
+            <div className="card__header">
+              <strong>{t("w01.expiredTitle")}</strong>
+              <span className="status-badge status-badge--REJECTED">{t("w01.expiredBadge")}</span>
+            </div>
+            <p style={{ margin: 0 }}>{t("w01.expiredReason")}</p>
+            <div>
+              <button type="button" className="btn" disabled data-testid="w01-expired-apply-btn">
+                {t("w01.expiredBadge")}
+              </button>
+            </div>
+          </div>
+        </QaOnlySection>
+      </section>
+      )}
+
+      {(qaMode || tab === "apply") && (
       <section className="card" aria-labelledby="w02-heading" data-testid="w02-application-card">
         <h2 id="w02-heading" className="card__title">
           {t("w02.title")}
@@ -172,6 +191,7 @@ export function PublicWebApp() {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

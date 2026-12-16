@@ -299,7 +299,7 @@ async function verifyPublicWebsite(browser, evidenceMap) {
   for (const locale of ["en", "ar"]) {
     const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
     try {
-      await page.goto(`${BANK_BASE_URL}/web/?app=public&lang=${locale}`, { waitUntil: "networkidle" });
+      await page.goto(`${BANK_BASE_URL}/web/?app=public&lang=${locale}&qa=1`, { waitUntil: "networkidle" });
       await page.getByTestId("public-web-app").waitFor();
       assert.equal(await page.getByTestId("w01-expired-apply-btn").isDisabled(), true, "Expired seasonal offer must be disabled");
       await clickAndAwaitJson(page, page.getByTestId("w02-auth-resume-btn"), "/api/v1/auth/login", 200);
@@ -321,7 +321,7 @@ async function verifyPublicWebsite(browser, evidenceMap) {
       const mobileAudit = await auditDom(page, `${appName}-${locale}-mobile`, locale);
       assertCleanConsole(unexpectedConsoleErrors, `${appName}-${locale}`);
       writeLocaleArtifact(evidenceMap, appName, locale, {
-        desktopUrl: `${BANK_BASE_URL}/web/?app=public&lang=${locale}`,
+        desktopUrl: `${BANK_BASE_URL}/web/?app=public&lang=${locale}&qa=1`,
         expiredOfferDisabled: true,
         desktopAudit,
         mobileAudit
@@ -336,7 +336,7 @@ async function verifyPersonalBanking(browser, evidenceMap) {
   const appName = "Personal banking";
   const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
   try {
-    await page.goto(`${BANK_BASE_URL}/web/?app=personal&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/web/?app=personal&lang=en&qa=1`, { waitUntil: "networkidle" });
     await signInP3(page, page.getByTestId("personal-signin-emp01"));
     await page.getByTestId("personal-banking-app").waitFor();
     await page.getByTestId("r02-account-card").waitFor();
@@ -392,13 +392,13 @@ async function verifyPersonalBanking(browser, evidenceMap) {
     const enAudit = await auditDom(page, `${appName}-en`, "en");
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=en&qa=1`, { waitUntil: "networkidle" });
     await page.getByTestId("mobile-preview-app").waitFor();
     await page.getByTestId("personal-banking-app").waitFor();
     const mobileEnAudit = await auditDom(page, `${appName}-mobile-en`, "en");
     writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${BANK_BASE_URL}/web/?app=personal&lang=en`,
-      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=en`,
+      url: `${BANK_BASE_URL}/web/?app=personal&lang=en&qa=1`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=en&qa=1`,
       convVisible: true,
       islVisible: true,
       secrecyVerified: true,
@@ -407,13 +407,13 @@ async function verifyPersonalBanking(browser, evidenceMap) {
       mobileEnAudit
     });
 
-    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=ar`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=personal&lang=ar&qa=1`, { waitUntil: "networkidle" });
     await page.getByTestId("mobile-preview-app").waitFor();
     await page.getByTestId("personal-banking-app").waitFor();
     const mobileArAudit = await auditDom(page, `${appName}-mobile-ar`, "ar");
 
     await page.setViewportSize({ width: 1280, height: 860 });
-    await page.goto(`${BANK_BASE_URL}/web/?app=personal&lang=ar`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/web/?app=personal&lang=ar&qa=1`, { waitUntil: "networkidle" });
     await page.getByTestId("personal-banking-app").waitFor();
     await page.waitForFunction(() => document.documentElement.lang === "ar-EG" && document.documentElement.dir === "rtl");
     await exportPdf(page, "personal-ar.pdf", "ar", [postingRef]);
@@ -421,8 +421,8 @@ async function verifyPersonalBanking(browser, evidenceMap) {
 
     assertCleanConsole(unexpectedConsoleErrors, appName);
     writeLocaleArtifact(evidenceMap, appName, "ar", {
-      url: `${BANK_BASE_URL}/web/?app=personal&lang=ar`,
-      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=ar`,
+      url: `${BANK_BASE_URL}/web/?app=personal&lang=ar&qa=1`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=personal&lang=ar&qa=1`,
       secrecyVerified: true,
       postingRef,
       arAudit,
@@ -437,7 +437,7 @@ async function verifyCorporateBanking(browser, evidenceMap) {
   const appName = "Corporate banking";
   const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
   try {
-    await page.goto(`${BANK_BASE_URL}/web/?app=corporate&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/web/?app=corporate&lang=en&qa=1`, { waitUntil: "networkidle" });
     await signInP3(page, page.getByTestId("corp-signin-prep"));
     await page.getByTestId("corporate-banking-app").waitFor();
 
@@ -469,7 +469,7 @@ async function verifyCorporateBanking(browser, evidenceMap) {
 
     // Verify Corporate banking mobile viewport (390x844) in en and ar as signed-in corp-sign
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=en&qa=1`, { waitUntil: "networkidle" });
     await page.getByTestId("mobile-preview-app").waitFor();
     await page.getByTestId("corporate-banking-app").waitFor();
     const corpMobileCheck = await page.evaluate(async () => {
@@ -486,22 +486,22 @@ async function verifyCorporateBanking(browser, evidenceMap) {
     assert.ok(corpMobileCheck.ok && corpMobileCheck.hasCorpAccount && corpMobileCheck.hasSettledBatch, `Expected settled batch & corporate account on mobile: ${JSON.stringify(corpMobileCheck)}`);
     const mobileEnAudit = await auditDom(page, `${appName}-mobile-en`, "en");
 
-    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar&qa=1`, { waitUntil: "networkidle" });
     await page.getByTestId("mobile-preview-app").waitFor();
     await page.getByTestId("corporate-banking-app").waitFor();
     const mobileArAudit = await auditDom(page, `${appName}-mobile-ar`, "ar");
 
     assertCleanConsole(unexpectedConsoleErrors, appName);
     writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${BANK_BASE_URL}/web/?app=corporate&lang=en`,
-      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=en`,
+      url: `${BANK_BASE_URL}/web/?app=corporate&lang=en&qa=1`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=en&qa=1`,
       selfApprovalDenied: selfApprErr,
       enAudit,
       mobileEnAudit
     });
     writeLocaleArtifact(evidenceMap, appName, "ar", {
-      url: `${BANK_BASE_URL}/web/?app=corporate&lang=ar`,
-      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar`,
+      url: `${BANK_BASE_URL}/web/?app=corporate&lang=ar&qa=1`,
+      mobileUrl: `${BANK_BASE_URL}/mobile/?mode=corporate&lang=ar&qa=1`,
       settledPostRef,
       arAudit,
       mobileArAudit
@@ -515,7 +515,7 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
   const appName = "Employee banking";
   const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
   try {
-    await page.goto(`${BANK_BASE_URL}/web/?app=employee&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${BANK_BASE_URL}/web/?app=employee&lang=en&qa=1`, { waitUntil: "networkidle" });
     await signInP3(page, page.getByTestId("staff-signin-ops"));
     await page.getByTestId("employee-workspace").waitFor();
 
@@ -612,7 +612,7 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
     for (const locale of ["en", "ar"]) {
       const { ctx: dCtx, page: dPage, unexpectedConsoleErrors: dErrs } = await openCheckedPage(browser, { width: 1440, height: 900 });
       try {
-        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=employee&lang=${locale}`, { waitUntil: "networkidle" });
+        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=employee&lang=${locale}&qa=1`, { waitUntil: "networkidle" });
         await signInP3(dPage, dPage.getByTestId("staff-signin-ops"));
         await dPage.getByTestId("employee-workspace").waitFor();
         await dPage.getByTestId("e12-finance-card").waitFor();
@@ -627,8 +627,8 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
     }
 
     writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${BANK_BASE_URL}/web/?app=employee&lang=en`,
-      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=en`,
+      url: `${BANK_BASE_URL}/web/?app=employee&lang=en&qa=1`,
+      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=en&qa=1`,
       empRows,
       amlDenial,
       suppressionBlocked: supOut,
@@ -636,8 +636,8 @@ async function verifyEmployeeBanking(browser, evidenceMap) {
       desktopEnAudit: desktopAudits.en
     });
     writeLocaleArtifact(evidenceMap, appName, "ar", {
-      url: `${BANK_BASE_URL}/web/?app=employee&lang=ar`,
-      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=ar`,
+      url: `${BANK_BASE_URL}/web/?app=employee&lang=ar&qa=1`,
+      desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=employee&lang=ar&qa=1`,
       arAudit,
       desktopArAudit: desktopAudits.ar
     });
@@ -650,7 +650,7 @@ async function verifyTellerWorkstation(browser, evidenceMap) {
   const appName = "Teller workstation";
   const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1440, height: 900 });
   try {
-    await page.goto(`${TELLER_DESKTOP_URL}/?workspace=teller&lang=en`, { waitUntil: "networkidle" });
+    await page.goto(`${TELLER_DESKTOP_URL}/?workspace=teller&lang=en&qa=1`, { waitUntil: "networkidle" });
     await signInP3(page, page.getByTestId("teller-signin-a"));
     await page.getByTestId("teller-workstation").waitFor();
     const kioskDenial = await page.evaluate(async () => {
@@ -680,7 +680,7 @@ async function verifyTellerWorkstation(browser, evidenceMap) {
     assert.notEqual(afterDepositBal, beforeBal, "Expected teller till balance to increase after deposit");
     const enAudit = await auditDom(page, `${appName}-en`, "en");
     writeLocaleArtifact(evidenceMap, appName, "en", {
-      url: `${TELLER_DESKTOP_URL}/?workspace=teller&lang=en`,
+      url: `${TELLER_DESKTOP_URL}/?workspace=teller&lang=en&qa=1`,
       beforeBal,
       afterDepositBal,
       enAudit
@@ -700,7 +700,7 @@ async function verifyTellerWorkstation(browser, evidenceMap) {
     const arAudit = await auditDom(page, `${appName}-ar`, "ar");
     assertCleanConsole(unexpectedConsoleErrors, appName);
     writeLocaleArtifact(evidenceMap, appName, "ar", {
-      url: `${TELLER_DESKTOP_URL}/?workspace=teller&lang=ar`,
+      url: `${TELLER_DESKTOP_URL}/?workspace=teller&lang=ar&qa=1`,
       afterWithdrawBal,
       arAudit
     });
@@ -714,7 +714,7 @@ async function verifyBranchManagement(browser, evidenceMap) {
   for (const locale of ["en", "ar"]) {
     const { ctx, page, unexpectedConsoleErrors } = await openCheckedPage(browser, { width: 1280, height: 860 });
     try {
-      await page.goto(`${BANK_BASE_URL}/web/?app=branch&lang=${locale}`, { waitUntil: "networkidle" });
+      await page.goto(`${BANK_BASE_URL}/web/?app=branch&lang=${locale}&qa=1`, { waitUntil: "networkidle" });
       await signInP3(page, page.getByTestId("staff-signin-mgr-b"));
       await page.getByTestId("branch-workspace").waitFor();
 
@@ -738,7 +738,7 @@ async function verifyBranchManagement(browser, evidenceMap) {
       const { ctx: dCtx, page: dPage, unexpectedConsoleErrors: dErrs } = await openCheckedPage(browser, { width: 1440, height: 900 });
       let desktopAudit;
       try {
-        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}`, { waitUntil: "networkidle" });
+        await dPage.goto(`${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}&qa=1`, { waitUntil: "networkidle" });
         await signInP3(dPage, dPage.getByTestId("staff-signin-mgr-b"));
         await dPage.getByTestId("branch-workspace").waitFor();
         await dPage.getByTestId("b01-w1-input").fill("Witness-C");
@@ -755,8 +755,8 @@ async function verifyBranchManagement(browser, evidenceMap) {
       }
 
       writeLocaleArtifact(evidenceMap, appName, locale, {
-        url: `${BANK_BASE_URL}/web/?app=branch&lang=${locale}`,
-        desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}`,
+        url: `${BANK_BASE_URL}/web/?app=branch&lang=${locale}&qa=1`,
+        desktopUrl: `${TELLER_DESKTOP_URL}/?workspace=branch&lang=${locale}&qa=1`,
         sameWitnessRejected: sameErr,
         distinctWitnessAccepted: okMsg,
         audit,

@@ -1,6 +1,6 @@
 import React, { useId } from "react";
 import { formatPiastres, normalizeEgpInput, type MoneyNormalizationResult } from "@shared/money.js";
-import { OfficialEmblem } from "./GuideKit.js";
+import { OfficialEmblem, useQaMode } from "./GuideKit.js";
 import { useP3 } from "./P3Context.js";
 import type { P3Receipt } from "./p3api.js";
 
@@ -321,6 +321,7 @@ export function P3Shell({
 }) {
   const { locale, textScale, session, overview, authError, toggleLocale, setTextScale, signInAs, signOut, refreshState, t } =
     useP3();
+  const [qaMode, setQaMode] = useQaMode();
 
   return (
     <div>
@@ -406,19 +407,24 @@ export function P3Shell({
             ) : null}
 
             {personas && personas.length > 0 && (
-              <div className="cluster">
-                {personas.map((p) => (
-                  <button
-                    key={p.actorId}
-                    type="button"
-                    className={`btn ${session?.actorId === p.actorId ? "btn--active" : ""}`}
-                    onClick={() => void signInAs(p.actorId)}
-                    data-testid={`login-${p.actorId}`}
-                  >
-                    {locale === "ar" ? p.labelAr : p.labelEn}
-                  </button>
-                ))}
-              </div>
+              <details className="role-menu" open={qaMode} data-testid="role-switcher-menu">
+                <summary className="btn role-menu__trigger">
+                  {locale === "ar" ? "تبديل الحساب" : "Switch Account"}
+                </summary>
+                <div className="role-menu__list">
+                  {personas.map((p) => (
+                    <button
+                      key={p.actorId}
+                      type="button"
+                      className={`btn role-menu__item ${session?.actorId === p.actorId ? "btn--active" : ""}`}
+                      onClick={() => void signInAs(p.actorId)}
+                      data-testid={`login-${p.actorId}`}
+                    >
+                      {locale === "ar" ? p.labelAr : p.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </details>
             )}
           </div>
         </div>
@@ -450,22 +456,22 @@ export function P3Shell({
 
       <main id="main-content" tabIndex={-1} className="main-wrap">
         {session && overview && overview.activity.length > 0 && (
-          <section className="card no-print" aria-label={t("s03.inboxTitle")} data-testid="s03-activity-inbox">
-            <div className="card__header">
-              <h2 className="card__title">{t("s03.inboxTitle")}</h2>
+          <details className="activity-compact no-print" data-testid="s03-activity-inbox">
+            <summary className="activity-compact__summary">
+              <span>{t("s03.inboxTitle")}</span>
               <span className="status-badge status-badge--POSTED">
                 <P3Icon name="check" />
                 <span>{overview.activity.length}</span>
               </span>
-            </div>
-            <div className="cluster" style={{ fontSize: "0.8125rem" }}>
+            </summary>
+            <div className="cluster" style={{ fontSize: "0.8125rem", marginTop: "0.6rem" }}>
               {overview.activity.slice(-3).map((ev) => (
                 <span key={ev.eventId} className="metric-box" style={{ padding: "0.4rem 0.65rem" }}>
                   <Bidi mono>{ev.eventId}</Bidi> · {locale === "ar" ? ev.summaryAr : ev.summaryEn}
                 </span>
               ))}
             </div>
-          </section>
+          </details>
         )}
         {children}
       </main>
@@ -475,8 +481,23 @@ export function P3Shell({
           <strong>{t("receipt.eg10Title")}</strong>
           <span>{t("receipt.eg10Body")}</span>
         </div>
-        <div>
+        <div className="shell-footer__meta">
           <Bidi mono>{t("environment.printHeader")}</Bidi>
+          <button
+            type="button"
+            className="btn btn--subtle no-print"
+            onClick={() => setQaMode(!qaMode)}
+            aria-pressed={qaMode}
+            data-testid="qa-mode-toggle"
+          >
+            {qaMode
+              ? locale === "ar"
+                ? "إخفاء أدوات الاختبار (QA)"
+                : "Hide QA Tools"
+              : locale === "ar"
+                ? "أدوات الاختبار والمحاكاة (QA)"
+                : "QA & Simulation Tools"}
+          </button>
         </div>
       </footer>
     </div>

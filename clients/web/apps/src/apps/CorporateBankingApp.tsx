@@ -8,11 +8,13 @@ import {
   markTransportUncertain,
   type IdempotentInstructionState
 } from "../p3state.js";
-import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
+import { ChannelGuideBanner, QaOnlySection, SectionIntro, WorkspaceTabs, useQaMode } from "../GuideKit.js";
 import { AmountInput, Bidi, Money, ReceiptPanel, ReconnectPanel, StatusChip } from "../P3Shell.js";
 
 export function CorporateBankingApp() {
   const { locale, session, overview, t, signInAs, refreshState, announce } = useP3();
+  const [qaMode] = useQaMode();
+  const [tab, setTab] = useState<"payroll" | "suppliers" | "mandates">("payroll");
   const [payrollAmtRaw, setPayrollAmtRaw] = useState("3,000.00");
   const [payrollPiastres, setPayrollPiastres] = useState<string | null>("300000");
   const [clientInstructionId] = useState("cli-payroll-corp-001");
@@ -147,13 +149,15 @@ export function CorporateBankingApp() {
         stepKeys={["guide.corporate.s1", "guide.corporate.s2", "guide.corporate.s3"]}
         testId="corporate-guide-banner"
       />
-      <SectionJumpBar
-        items={[
-          { href: "#c02-heading", label: t("guide.corporate.jumpC02") },
-          { href: "#c01-heading", label: t("guide.corporate.jumpC01") },
-          { href: "#c03-heading", label: t("guide.corporate.jumpC03") }
+      <WorkspaceTabs
+        tabs={[
+          { id: "payroll", label: locale === "ar" ? "كشوف المرتبات والموافقات" : "Payroll & Approvals" },
+          { id: "suppliers", label: locale === "ar" ? "الموردون والمدفوعات" : "Suppliers & Payments" },
+          { id: "mandates", label: locale === "ar" ? "الصلاحيات والتسهيلات" : "Mandates & Facility" }
         ]}
-        testId="corporate-jump-bar"
+        activeId={tab}
+        onSelect={(id) => setTab(id as "payroll" | "suppliers" | "mandates")}
+        testId="corporate-tabs"
       />
       {corpAcct && (
         <section className="card" aria-labelledby="corp-acct-heading" data-testid="corp-account-summary">
@@ -192,6 +196,7 @@ export function CorporateBankingApp() {
       )}
 
       {/* C02 + S02 Payroll */}
+      {(qaMode || tab === "payroll") && (
       <section className="card" aria-labelledby="c02-heading" data-testid="c02-payroll-card">
         <div className="card__header">
           <div>
@@ -356,35 +361,46 @@ export function CorporateBankingApp() {
           >
             {t("c02.approveBtn")}
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={async () => {
-              const r = await p3Api.injectApprovalFault();
-              if (r.ok && r.data?.armed) setFaultArmed(true);
-            }}
-            data-testid="c02-fault-arm-btn"
-          >
-            {t("c02.injectFaultBtn")}
-          </button>
-          {faultArmed && (
-            <span className="status-badge status-badge--UNKNOWN" data-testid="c02-fault-armed-status">
-              {t("c02.faultArmedBadge")}
-            </span>
-          )}
-          {session.actorId === "corp-prep" && pendingBatch?.status === "AWAITING_APPROVAL" && (
-            <button type="button" className="btn btn--danger" onClick={() => void handleApprove()} data-testid="c02-self-approve-btn">
-              {t("c02.testSelfApproval")}
-            </button>
-          )}
         </div>
+
+        <QaOnlySection
+          titleEn="QA Verification: Fault Injection & Self-Approval Block"
+          titleAr="اختبار التحقق: محاكاة الأعطال ومنع الموافقة الذاتية"
+          testId="c02-qa-section"
+        >
+          <div className="cluster">
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                const r = await p3Api.injectApprovalFault();
+                if (r.ok && r.data?.armed) setFaultArmed(true);
+              }}
+              data-testid="c02-fault-arm-btn"
+            >
+              {t("c02.injectFaultBtn")}
+            </button>
+            {faultArmed && (
+              <span className="status-badge status-badge--UNKNOWN" data-testid="c02-fault-armed-status">
+                {t("c02.faultArmedBadge")}
+              </span>
+            )}
+            {session.actorId === "corp-prep" && pendingBatch?.status === "AWAITING_APPROVAL" && (
+              <button type="button" className="btn btn--danger" onClick={() => void handleApprove()} data-testid="c02-self-approve-btn">
+                {t("c02.testSelfApproval")}
+              </button>
+            )}
+          </div>
+        </QaOnlySection>
 
         {(receipt || pendingBatch?.receipt) && (
           <ReceiptPanel receipt={(receipt ?? pendingBatch!.receipt)!} testId="c02-receipt" />
         )}
       </section>
+      )}
 
       {/* C01, C03, C04 */}
+      {(qaMode || tab === "mandates") && (
       <div className="grid-2 no-print">
         <section className="card" aria-labelledby="c01-heading" data-testid="c01-mandate-card">
           <h2 id="c01-heading" className="card__title">
@@ -438,7 +454,9 @@ export function CorporateBankingApp() {
           </button>
         </section>
       </div>
+      )}
 
+      {(qaMode || tab === "suppliers") && (
       <section className="card no-print" aria-labelledby="c03-heading" data-testid="c03-suppliers-card">
         <div className="card__header">
           <div>
@@ -506,6 +524,7 @@ export function CorporateBankingApp() {
           </pre>
         )}
       </section>
+      )}
     </div>
   );
 }

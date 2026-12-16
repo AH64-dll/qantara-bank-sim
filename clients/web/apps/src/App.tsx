@@ -45,12 +45,12 @@ function WebAppsRouter() {
       activeNav={channel}
       onSelectNav={(id) => setChannel(id as WebAppChannel)}
       personas={[
-        { actorId: "emp-01", labelEn: "Customer (emp-01)", labelAr: "عميل (emp-01)" },
-        { actorId: "corp-prep", labelEn: "Corp Preparer", labelAr: "معد الرواتب" },
-        { actorId: "corp-sign", labelEn: "Corp Signatory", labelAr: "الموقّع المعتمد" },
-        { actorId: "staff-ops", labelEn: "Staff (Branch A)", labelAr: "موظف (فرع أ)" },
-        { actorId: "branch-mgr-b", labelEn: "Branch Mgr B", labelAr: "مدير فرع ب" },
-        { actorId: "tech-ops", labelEn: "Tech Ops E17", labelAr: "العمليات التقنية E17" }
+        { actorId: "emp-01", labelEn: "Personal Customer", labelAr: "عميل أفراد" },
+        { actorId: "corp-prep", labelEn: "Corporate Maker", labelAr: "معد الرواتب" },
+        { actorId: "corp-sign", labelEn: "Corporate Signatory", labelAr: "الموقّع المعتمد" },
+        { actorId: "staff-ops", labelEn: "Operations Staff", labelAr: "موظف العمليات" },
+        { actorId: "branch-mgr-b", labelEn: "Branch Manager", labelAr: "مدير الفرع" },
+        { actorId: "tech-ops", labelEn: "Technical Operations", labelAr: "العمليات التقنية" }
       ]}
     >
       {channel === "public" && <PublicWebApp />}

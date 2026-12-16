@@ -3,11 +3,13 @@ import { useP3 } from "../P3Context.js";
 import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api } from "../p3api.js";
 import { instApi } from "../instApi.js";
-import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
+import { ChannelGuideBanner, QaOnlySection, SectionIntro, WorkspaceTabs, useQaMode } from "../GuideKit.js";
 import { Bidi, Money, StatusChip } from "../P3Shell.js";
 
 export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) {
   const { locale, session, overview, t, signInAs, refreshState, announce } = useP3();
+  const [qaMode] = useQaMode();
+  const [tab, setTab] = useState<"ops" | "governance">(mode === "branch" ? "ops" : "ops");
   const [eg07Result, setEg07Result] = useState<string | null>(null);
   const [empActionResult, setEmpActionResult] = useState<string | null>(null);
   const [murabahaPossessed, setMurabahaPossessed] = useState(true);
@@ -168,16 +170,14 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
         }
         testId="staff-guide-banner"
       />
-      <SectionJumpBar
-        items={[
-          ...(mode === "branch" || session.role === "BRANCH_MANAGER"
-            ? [{ href: "#b01-heading", label: t("guide.employee.jumpOps") }]
-            : []),
-          { href: "#e01-heading", label: t("guide.employee.jumpFinance") },
-          { href: "#eg07-heading", label: t("guide.employee.jumpSecrecy") },
-          { href: "#inst-emp-heading", label: t("guide.employee.jumpGov") }
+      <WorkspaceTabs
+        tabs={[
+          { id: "ops", label: locale === "ar" ? (mode === "branch" ? "الخزينة وإدارة الفرع" : "العمليات والطلبات") : (mode === "branch" ? "Vault & Branch Operations" : "Daily Operations") },
+          { id: "governance", label: locale === "ar" ? "المخاطر والالتزام والرقابة" : "Risk, Compliance & Audit" }
         ]}
-        testId="staff-jump-bar"
+        activeId={tab}
+        onSelect={(id) => setTab(id as "ops" | "governance")}
+        testId="staff-tabs"
       />
       {empActionResult && (
         <div role="alert" className="alert alert--info" data-testid="staff-action-result">
@@ -408,9 +408,11 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
               </table>
             </div>
             <div className="cluster">
-              <button type="button" className="btn btn--danger" onClick={() => void handleEmpAction("TEST_SELF_GRANT_E16")} data-testid="e16-self-grant-btn">
-                {t("emp.e16SelfGrantBtn")}
-              </button>
+              {qaMode && (
+                <button type="button" className="btn btn--danger" onClick={() => void handleEmpAction("TEST_SELF_GRANT_E16")} data-testid="e16-self-grant-btn">
+                  {t("emp.e16SelfGrantBtn")}
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => void handleEmpAction("GRANT_REVOKE_E16")} data-testid="e16-revoke-btn">
                 {t("emp.e16RevokeBtn")}
               </button>
@@ -418,12 +420,12 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
           </section>
         </div>
 
-        {/* EG07 Negative Access & Secrecy Controls */}
-        <section className="card" aria-labelledby="eg07-heading" data-testid="eg07-controls-card">
-          <h2 id="eg07-heading" className="card__title">
-            {t("emp.eg07TestSection")}
-          </h2>
-          <SectionIntro textKey="guide.employee.eg07Intro" />
+        {/* EG07 Negative Access & Secrecy Controls (QA Mode Only) */}
+        <QaOnlySection
+          titleEn="QA Verification: Banking Secrecy & Out-of-Scope Denial Probes"
+          titleAr="اختبار التحقق: السرية المصرفية ورفض الصلاحيات غير المصرح بها"
+          testId="eg07-controls-card"
+        >
           <div className="cluster">
             <button type="button" className="btn btn--danger" onClick={() => void runOutOfScopeTillTest()} data-testid="eg07-out-of-scope-btn">
               {t("emp.eg07OutOfScopeBtn")}
@@ -440,9 +442,10 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
               {eg07Result}
             </div>
           )}
-        </section>
+        </QaOnlySection>
 
         {/* E08-E15 & E18 Institutional Finance, Governance, Audit, AML & Privacy Workspaces */}
+        {(qaMode || tab === "governance") && (
         <section className="card" aria-labelledby="inst-emp-heading" data-testid="inst-workspaces-card">
           <h2 id="inst-emp-heading" className="card__title">
             {t("emp.instTitle")}
@@ -509,14 +512,16 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
                 >
                   {t("emp.e10Btn")}
                 </button>
-                <button
-                  type="button"
-                  className="btn btn--danger"
-                  data-testid="e10-suppress-btn"
-                  onClick={() => void runInstAction(() => instApi.probeSuppression())}
-                >
-                  {t("emp.e10SuppressBtn")}
-                </button>
+                {qaMode && (
+                  <button
+                    type="button"
+                    className="btn btn--danger"
+                    data-testid="e10-suppress-btn"
+                    onClick={() => void runInstAction(() => instApi.probeSuppression())}
+                  >
+                    {t("emp.e10SuppressBtn")}
+                  </button>
+                )}
               </div>
             </div>
             <div className="metric-box">
@@ -595,6 +600,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
             </div>
           )}
         </section>
+        )}
       </div>
     </div>
   );

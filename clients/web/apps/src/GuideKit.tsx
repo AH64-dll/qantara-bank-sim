@@ -1,5 +1,35 @@
+import React, { useEffect, useState } from "react";
 import { useP3 } from "./P3Context.js";
 import type { P3TranslationKey } from "./p3i18n.js";
+
+const QA_EVENT = "qantara-qa-mode-change";
+
+export function isQaModeEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  if ((window as unknown as { __QANTARA_QA__?: boolean }).__QANTARA_QA__ === true) return true;
+  if ((window as unknown as { __QANTARA_QA__?: boolean }).__QANTARA_QA__ === false) return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get("qa") === "1" || params.get("mode") === "qa";
+}
+
+export function setQaModeEnabled(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  (window as unknown as { __QANTARA_QA__?: boolean }).__QANTARA_QA__ = enabled;
+  window.dispatchEvent(new CustomEvent(QA_EVENT, { detail: enabled }));
+}
+
+export function useQaMode(): [boolean, (next: boolean) => void] {
+  const [qa, setQa] = useState<boolean>(() => isQaModeEnabled());
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<boolean>).detail;
+      setQa(Boolean(detail));
+    };
+    window.addEventListener(QA_EVENT, onChange);
+    return () => window.removeEventListener(QA_EVENT, onChange);
+  }, []);
+  return [qa, setQaModeEnabled];
+}
 
 export function OfficialEmblem({ size = 40 }: { size?: number }) {
   return (
@@ -53,37 +83,99 @@ export function ChannelGuideBanner({
   glossaryTerms?: ReadonlyArray<GlossaryTermKey>;
   testId: string;
 }) {
+  const { locale, t } = useP3();
+  return (
+    <details className="guide-compact no-print" data-testid={testId}>
+      <summary className="guide-compact__summary">
+        <span>{locale === "ar" ? "دليل الاستخدام والمصطلحات" : "Quick Guide & Banking Glossary"}</span>
+        <span className="guide-compact__hint">{t(titleKey)}</span>
+      </summary>
+      <div className="guide-compact__body">
+        <p className="guide-banner__desc">{t(summaryKey)}</p>
+        <div className="grid-2">
+          <details className="guide-details" data-testid={`${testId}-steps`}>
+            <summary>{t("guide.stepsTitle")}</summary>
+            <ol className="guide-steps">
+              {stepKeys.map((sk) => (
+                <li key={sk}>{t(sk)}</li>
+              ))}
+            </ol>
+          </details>
+
+          <details className="guide-details" data-testid={`${testId}-glossary`}>
+            <summary>{t("guide.glossaryTitle")}</summary>
+            <div className="glossary-grid">
+              {glossaryTerms.map((item) => (
+                <article key={item.termKey} className="glossary-item">
+                  <strong>{t(item.termKey)}</strong>
+                  <span>{t(item.defKey)}</span>
+                </article>
+              ))}
+            </div>
+          </details>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+export function WorkspaceTabs({
+  tabs,
+  activeId,
+  onSelect,
+  testId = "workspace-tabs"
+}: {
+  tabs: ReadonlyArray<{ id: string; label: string }>;
+  activeId: string;
+  onSelect: (id: string) => void;
+  testId?: string;
+}) {
   const { t } = useP3();
   return (
-    <section className="guide-banner no-print" aria-label={t(titleKey)} data-testid={testId}>
-      <div className="guide-banner__head">
-        <h2 className="guide-banner__title">{t(titleKey)}</h2>
-        <span className="guide-banner__badge">{t("guide.officialBadge")}</span>
-      </div>
-      <p className="guide-banner__desc">{t(summaryKey)}</p>
+    <div className="workspace-tabs no-print" role="tablist" aria-label={t("guide.jumpLabel")} data-testid={testId}>
+      {tabs.map((tab) => {
+        const active = tab.id === activeId;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={`workspace-tab ${active ? "workspace-tab--active" : ""}`}
+            onClick={() => onSelect(tab.id)}
+            data-testid={`tab-${tab.id}`}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
-      <div className="grid-2">
-        <details className="guide-details" data-testid={`${testId}-steps`}>
-          <summary>{t("guide.stepsTitle")}</summary>
-          <ol className="guide-steps">
-            {stepKeys.map((sk) => (
-              <li key={sk}>{t(sk)}</li>
-            ))}
-          </ol>
-        </details>
-
-        <details className="guide-details" data-testid={`${testId}-glossary`}>
-          <summary>{t("guide.glossaryTitle")}</summary>
-          <div className="glossary-grid">
-            {glossaryTerms.map((item) => (
-              <article key={item.termKey} className="glossary-item">
-                <strong>{t(item.termKey)}</strong>
-                <span>{t(item.defKey)}</span>
-              </article>
-            ))}
-          </div>
-        </details>
+export function QaOnlySection({
+  titleEn,
+  titleAr,
+  children,
+  testId = "qa-controls-section"
+}: {
+  titleEn: string;
+  titleAr: string;
+  children: React.ReactNode;
+  testId?: string;
+}) {
+  const [qa] = useQaMode();
+  const { locale } = useP3();
+  if (!qa) return null;
+  return (
+    <section className="card card--qa no-print" data-testid={testId}>
+      <div className="card__header">
+        <h3 className="card__title" style={{ fontSize: "0.95rem" }}>
+          {locale === "ar" ? titleAr : titleEn}
+        </h3>
+        <span className="status-badge status-badge--PENDING">QA</span>
       </div>
+      {children}
     </section>
   );
 }

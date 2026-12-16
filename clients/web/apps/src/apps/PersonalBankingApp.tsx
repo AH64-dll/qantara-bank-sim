@@ -3,11 +3,13 @@ import { sumPiastres } from "@shared/money.js";
 import { useP3 } from "../P3Context.js";
 import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api, type P3Receipt } from "../p3api.js";
-import { ChannelGuideBanner, SectionIntro, SectionJumpBar } from "../GuideKit.js";
+import { ChannelGuideBanner, SectionIntro, WorkspaceTabs, useQaMode } from "../GuideKit.js";
 import { AmountInput, Bidi, Money, ReceiptPanel, StatusChip } from "../P3Shell.js";
 
 export function PersonalBankingApp() {
   const { locale, session, overview, t, signInAs, refreshState, announce } = useP3();
+  const [qaMode] = useQaMode();
+  const [tab, setTab] = useState<"accounts" | "transfer" | "bills" | "financing" | "services">("accounts");
   const [transferAmountRaw, setTransferAmountRaw] = useState("250.00");
   const [transferPiastres, setTransferPiastres] = useState<string | null>("25000");
   const [destinationAcct, setDestinationAcct] = useState("acct-corp-01");
@@ -172,15 +174,17 @@ export function PersonalBankingApp() {
         stepKeys={["guide.personal.s1", "guide.personal.s2", "guide.personal.s3"]}
         testId="personal-guide-banner"
       />
-      <SectionJumpBar
-        items={[
-          { href: "#r02-heading", label: t("guide.personal.jumpR02") },
-          { href: "#r06-heading", label: t("guide.personal.jumpR06") },
-          { href: "#r03-heading", label: t("guide.personal.jumpR03") },
-          { href: "#r04-heading", label: t("guide.personal.jumpR04") },
-          { href: "#r01-heading", label: t("guide.personal.jumpR01") }
+      <WorkspaceTabs
+        tabs={[
+          { id: "accounts", label: locale === "ar" ? "حساباتي وكشف الحساب" : "Accounts & Statement" },
+          { id: "transfer", label: locale === "ar" ? "تحويل أموال" : "Transfers" },
+          { id: "bills", label: locale === "ar" ? "الفواتير والبطاقة" : "Bills & Card" },
+          { id: "financing", label: locale === "ar" ? "التمويل والشهادات" : "Financing" },
+          { id: "services", label: locale === "ar" ? "حساب جديد والشكاوى" : "New Account & Support" }
         ]}
-        testId="personal-jump-bar"
+        activeId={tab}
+        onSelect={(id) => setTab(id as "accounts" | "transfer" | "bills" | "financing" | "services")}
+        testId="personal-tabs"
       />
       {actionAlert && (
         <div role="alert" className="alert alert--info" data-testid="personal-action-alert">
@@ -189,7 +193,7 @@ export function PersonalBankingApp() {
       )}
 
       {/* R02 Account Summary & Statement */}
-      {empAccount && (
+      {(qaMode || tab === "accounts") && empAccount && (
         <section className="card" aria-labelledby="r02-heading" data-testid="r02-account-card">
           <div className="card__header">
             <div>
@@ -280,6 +284,7 @@ export function PersonalBankingApp() {
       )}
 
       {/* R06 Dual-Book Financing */}
+      {(qaMode || tab === "financing") && (
       <section className="card" aria-labelledby="r06-heading" data-testid="r06-financing-card">
         <h2 id="r06-heading" className="card__title">
           {t("r06.title")}
@@ -389,8 +394,10 @@ export function PersonalBankingApp() {
           </div>
         )}
       </section>
+      )}
 
       {/* R03 Transfers */}
+      {(qaMode || tab === "transfer") && (
       <section className="card no-print" aria-labelledby="r03-heading" data-testid="r03-transfer-card">
         <h2 id="r03-heading" className="card__title">
           {t("r03.title")}
@@ -437,8 +444,10 @@ export function PersonalBankingApp() {
         </div>
         {transferReceipt && <ReceiptPanel receipt={transferReceipt} testId="r03-receipt" />}
       </section>
+      )}
 
       {/* R04 Bills & R05 Cards */}
+      {(qaMode || tab === "bills") && (
       <div className="grid-2 no-print">
         <section className="card" aria-labelledby="r04-heading" data-testid="r04-bills-card">
           <h2 id="r04-heading" className="card__title">
@@ -512,8 +521,10 @@ export function PersonalBankingApp() {
           )}
         </section>
       </div>
+      )}
 
       {/* R01 Open Account & R07 Complaints */}
+      {(qaMode || tab === "services") && (
       <div className="grid-2 no-print">
         <section className="card" aria-labelledby="r01-heading" data-testid="r01-open-card">
           <h2 id="r01-heading" className="card__title">
@@ -595,6 +606,7 @@ export function PersonalBankingApp() {
           ))}
         </section>
       </div>
+      )}
     </div>
   );
 }

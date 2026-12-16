@@ -207,7 +207,7 @@ async function main() {
     // 1A. Arabic Desktop Teller (T01 via Rust native desktop shell) deposits 10,000 EGP
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const desktopPage = await newCheckedPage(desktopCtx);
-    await desktopPage.goto(`${desktopUrl}/?workspace=teller&lang=ar`);
+    await desktopPage.goto(`${desktopUrl}/?workspace=teller&lang=ar&qa=1`);
     await desktopPage.keyboard.press("Tab");
     assert.equal(await desktopPage.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? ""), "skip-link");
     await desktopPage.getByTestId("teller-signin-a").click();
@@ -226,7 +226,7 @@ async function main() {
     // 1B. English Corporate Web Preparer prepares 3,000 EGP batch and tests self-approval denial
     const prepCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const prepPage = await newCheckedPage(prepCtx);
-    await prepPage.goto(`${baseUrl}/web/?app=corporate&lang=en`);
+    await prepPage.goto(`${baseUrl}/web/?app=corporate&lang=en&qa=1`);
     await prepPage.getByTestId("corp-signin-prep").click();
     await prepPage.getByTestId("c02-prepare-btn").click();
     await prepPage.getByTestId("c02-batch-id").waitFor();
@@ -239,7 +239,7 @@ async function main() {
     // 1C. Arabic Mobile Corporate Approver: mid-review Alt+L toggle + 320px/1.3x + 504 fault & authoritative reconnect (zero duplicate resend btn)
     const mobileApproveCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mobApprovePage = await newCheckedPage(mobileApproveCtx);
-    await mobApprovePage.goto(`${baseUrl}/mobile/?mode=corporate&platform=android&lang=ar`);
+    await mobApprovePage.goto(`${baseUrl}/mobile/?mode=corporate&platform=android&lang=ar&qa=1`);
     await mobApprovePage.getByTestId("login-corp-sign").click();
     await mobApprovePage.getByTestId("c02-batch-id").waitFor();
     const beforeIdem = (await mobApprovePage.getByTestId("c02-idempotency-key").textContent()).trim();
@@ -298,7 +298,7 @@ async function main() {
     // 1D. English Employee Mobile (R01-R07) verifies 3,000.00 balance & R02 net ledger reconciliation + EG07 data isolation
     const empMobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const empMobPage = await newCheckedPage(empMobCtx);
-    await empMobPage.goto(`${baseUrl}/mobile/?mode=personal&platform=ios&lang=en`);
+    await empMobPage.goto(`${baseUrl}/mobile/?mode=personal&platform=ios&lang=en&qa=1`);
     await empMobPage.getByTestId("login-emp-01").click();
     await empMobPage.getByTestId("r02-available-balance").waitFor();
     assert.ok((await empMobPage.getByTestId("r02-available-balance").textContent()).includes("3,000.00"));
@@ -334,7 +334,7 @@ async function main() {
     // 1E. Branch B Teller withdrawal (500 -> 4,500 till & 2,500 emp) + 4,450 shortage + B01/B02 recount + E12 close block
     const branchDeskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const branchPage = await newCheckedPage(branchDeskCtx);
-    await branchPage.goto(`${desktopUrl}/?workspace=teller&lang=en`);
+    await branchPage.goto(`${desktopUrl}/?workspace=teller&lang=en&qa=1`);
     await branchPage.getByTestId("teller-signin-b").click();
     await branchPage.getByTestId("teller-open-shift-btn").click();
     await branchPage.getByTestId("teller-withdraw-btn").click();
@@ -371,7 +371,7 @@ async function main() {
     // Verify customer sees reconciled 2,500.00 after payroll (+3,000), R03 (+250-250), and teller (-500)
     const verifyCustCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const verifyCustPage = await newCheckedPage(verifyCustCtx);
-    await verifyCustPage.goto(`${baseUrl}/web/?app=personal&lang=en`);
+    await verifyCustPage.goto(`${baseUrl}/web/?app=personal&lang=en&qa=1`);
     await verifyCustPage.getByTestId("login-emp-01").click();
     await verifyCustPage.getByTestId("r02-entries-net-total").waitFor();
     assert.equal(await verifyCustPage.getByTestId("r02-entries-net-total").getAttribute("data-piastres"), "250000");
@@ -426,7 +426,7 @@ async function main() {
     // Check R02 reconciled entries after ATM withdrawal: 3,000.00 - 500.00 = 2,500.00 (both entries present!)
     const tabletCtx = await browser.newContext({ viewport: { width: 820, height: 1180 } });
     const tabletPage = await newCheckedPage(tabletCtx);
-    await tabletPage.goto(`${baseUrl}/mobile/?mode=personal&platform=tablet&lang=ar`);
+    await tabletPage.goto(`${baseUrl}/mobile/?mode=personal&platform=tablet&lang=ar&qa=1`);
     await tabletPage.getByTestId("login-emp-01").click();
     await tabletPage.getByTestId("r02-entries-net-total").waitFor();
     assert.equal(await tabletPage.getByTestId("r02-entries-net-total").getAttribute("data-piastres"), "250000");
@@ -454,7 +454,7 @@ async function main() {
     await resetServer(baseUrl, "branch-payroll");
     const revDeskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const revDeskPage = await newCheckedPage(revDeskCtx);
-    await revDeskPage.goto(`${desktopUrl}/?workspace=teller&lang=en`);
+    await revDeskPage.goto(`${desktopUrl}/?workspace=teller&lang=en&qa=1`);
     await revDeskPage.getByTestId("teller-signin-a").click();
     await revDeskPage.getByTestId("teller-open-shift-btn").click();
     await revDeskPage.getByTestId("teller-deposit-btn").click();
@@ -463,7 +463,7 @@ async function main() {
 
     const revWebCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const revWebPage = await newCheckedPage(revWebCtx);
-    await revWebPage.goto(`${baseUrl}/web/?app=corporate&lang=ar`);
+    await revWebPage.goto(`${baseUrl}/web/?app=corporate&lang=ar&qa=1`);
     await revWebPage.getByTestId("corp-signin-prep").click();
     await revWebPage.getByTestId("c02-prepare-btn").click();
     await revWebPage.getByTestId("c02-batch-id").waitFor();
@@ -472,7 +472,7 @@ async function main() {
 
     const revMobAppCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const revMobAppPage = await newCheckedPage(revMobAppCtx);
-    await revMobAppPage.goto(`${baseUrl}/mobile/?mode=corporate&platform=ios&lang=en`);
+    await revMobAppPage.goto(`${baseUrl}/mobile/?mode=corporate&platform=ios&lang=en&qa=1`);
     await revMobAppPage.getByTestId("login-corp-sign").click();
     await revMobAppPage.getByTestId("c02-batch-id").waitFor();
     await revMobAppPage.getByTestId("c02-approve-btn").click();
@@ -482,7 +482,7 @@ async function main() {
 
     const revEmpAndCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const revEmpAndPage = await newCheckedPage(revEmpAndCtx);
-    await revEmpAndPage.goto(`${baseUrl}/mobile/?mode=personal&platform=android&lang=ar`);
+    await revEmpAndPage.goto(`${baseUrl}/mobile/?mode=personal&platform=android&lang=ar&qa=1`);
     await revEmpAndPage.getByTestId("login-emp-01").click();
     await revEmpAndPage.getByTestId("r02-available-balance").waitFor();
     assert.ok((await revEmpAndPage.getByTestId("r02-available-balance").textContent()).includes("٣٬٠٠٠٫٠٠"));
@@ -496,7 +496,7 @@ async function main() {
     // =========================================================================
     const webCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const webPage = await newCheckedPage(webCtx);
-    await webPage.goto(`${baseUrl}/web/?app=public&lang=en`);
+    await webPage.goto(`${baseUrl}/web/?app=public&lang=en&qa=1`);
     assert.equal(await webPage.getByTestId("w01-expired-apply-btn").isDisabled(), true);
     await webPage.getByTestId("w02-save-draft-btn").click();
     await webPage.getByTestId("w02-auth-resume-btn").click();
