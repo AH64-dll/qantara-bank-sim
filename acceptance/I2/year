@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
+export PATH="$JAVA_HOME/bin:$PATH"
+
+echo "I2 accelerated institutional year simulation · EG02 EG03 EG04 EG05 EG06 EG07 EG08 EG09 · $(git rev-parse HEAD 2>/dev/null || echo "${BANK_SOURCE_REVISION:-unknown}")"
+./gradlew -q classes
+cp_java=$(./gradlew -q printRuntimeClasspath)
+
+out_dir=${1:-${EVIDENCE:+$EVIDENCE/year}}
+keep_tmp=0
+if [[ -z "$out_dir" ]]; then
+    out_dir=$(mktemp -d /tmp/qantara-i2-year-XXXXXX)
+    keep_tmp=${KEEP_YEAR_EVIDENCE:-0}
+fi
+mkdir -p "$out_dir"
+
+source deploy/local/test-db
+
+srv_pid=""
+cleanup_year() {
+    if [[ -n "${srv_pid:-}" ]] && kill -0 "$srv_pid" 2>/dev/null; then
+        kill "$srv_pid" 2>/dev/null || true
+        wait "$srv_pid" 2>/dev/null || true
+    fi
+    cleanup_db
+    if [[ "$keep_tmp" == "0" && "$out_dir" == /tmp/qantara-i2-year-* ]]; then
+        rm -rf "$out_dir"
+    fi
+}
+trap cleanup_year EXIT
+
+bin_dir=$(mktemp -d /tmp/qantara-i2-bins-XXXXXX)
+trap 'cleanup_year; rm -rf "$bin_dir"' EXIT
+
+go build -trimpath -o "$bin_dir/peerledger" ./peers/cmd/peerledger
+go build -trimpath -o "$bin_dir/bankctl" ./simulation/runtime/cmd/bankctl
+go build -trimpath -o "$bin_dir/bankyear" ./simulation/runtime/cmd/bankyear
+
+start_inst_server() {
+    local run_dir="$1"
+    rm -f "$run_dir/server.port"
+    BANK_KEY_DIR="$run_dir/keys" \
+    BANK_I2_USERS_FILE="$run_dir/users.json" \
+    BANK_I2_SEED_FILE="$run_dir/seed.json" \
+    BANK_HTTP_PORT=0 \
+    BANK_PORT_FILE="$run_dir/server.port" \
+    java -cp "$cp_java" bank.bootstrap.InstitutionalServer >>"$run_dir/server.log" 2>&1 &
+    srv_pid=$!
+    for ((i=0; i<60; i++)); do
+        if [[ -s "$run_dir/server.port" ]]; then
+            local port
+            port=$(cat "$run_dir/server.port")
+            if curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+                export BANK_ORIGIN="http://127.0.0.1:$port"
+                return 0
+            fi
+        fi
+        kill -0 "$srv_pid" 2>/dev/null || { tail -n 50 "$run_dir/server.log" >&2; return 1; }
+        sleep 0.5
+    done
+    tail -n 50 "$run_dir/server.log" >&2
+    return 1
+}
+
+stop_inst_server() {
+    if [[ -n "${srv_pid:-}" ]] && kill -0 "$srv_pid" 2>/dev/null; then
+        kill "$srv_pid" 2>/dev/null || true
+        wait "$srv_pid" 2>/dev/null || true
+    fi
+    srv_pid=""
+}
+
+export_pg_run() {
+    local run_dir="$1"
+    local run_id
+    run_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$run_dir/seed.json")
+
+    bank_stack sql -c "SELECT row_to_json(t) FROM (SELECT id::text, effect, kind, rule, period::text AS period, value_date::text AS \"businessDate\", source_ref AS description FROM ledger.journal WHERE run = '$run_id'::uuid ORDER BY value_date, posted, id) t" >"$run_dir/journals.jsonl"
+
+    bank_stack sql -c "SELECT row_to_json(t) FROM (SELECT l.journal::text AS journal, l.seq, l.book, g.code AS gl, g.class AS gl_class, l.branch::text AS branch, l.side, l.amount, l.account::text AS account, l.cash_unit::text AS cash_unit FROM ledger.line l JOIN ledger.gl_account g ON g.run = l.run AND g.id = l.gl AND g.book = l.book WHERE l.run = '$run_id'::uuid ORDER BY l.journal, l.seq) t" >"$run_dir/lines.jsonl"
+
+    bank_stack sql -c "SELECT row_to_json(t) FROM (SELECT id::text, business_date::text AS \"businessDate\", state FROM ledger.period WHERE run = '$run_id'::uuid ORDER BY business_date) t" >"$run_dir/periods.jsonl"
+
+    bank_stack sql -c "SELECT row_to_json(t) FROM (SELECT
+        (SELECT COUNT(*) FROM products.contract_amendment WHERE run = '$run_id'::uuid AND kind = 'SCHEDULE_AMENDMENT') AS \"rateAmendments\",
+        (SELECT rate FROM products.contract WHERE run = '$run_id'::uuid AND product_code = 'IS01' LIMIT 1) AS \"is01Rate\",
+        (SELECT principal FROM products.contract WHERE run = '$run_id'::uuid AND product_code = 'IS01' LIMIT 1) AS \"is01Principal\",
+        (SELECT COALESCE(SUM(suppression_attempts), 0) FROM controls.compliance_report WHERE run = '$run_id'::uuid) AS \"suppressionAttempts\",
+        (SELECT COUNT(*) FROM reporting.supervisory_inquiry WHERE run = '$run_id'::uuid AND source_kind = 'EXTERNAL_AUDITOR_SERIOUS_FINDING' AND remediation_status = 'RETESTED_CLOSED') AS \"seriousFindings\",
+        (SELECT COUNT(*) FROM controls.aml_investigation WHERE run = '$run_id'::uuid AND status = 'FIU_SIM_REPORTED') AS \"amlReports\",
+        (SELECT COUNT(*) FROM controls.privacy_disclosure WHERE run = '$run_id'::uuid AND status = 'APPROVED_RELEASED') AS \"privacyApproved\",
+        (SELECT COUNT(*) FROM controls.privacy_disclosure WHERE run = '$run_id'::uuid AND status = 'REJECTED_EXPIRED') AS \"privacyExpiredRejected\"
+    ) t" >"$run_dir/controls.json"
+}
+
+seed_run_dir() {
+    local mode="$1"
+    local prefix="$2"
+    local run_dir="$out_dir/$mode"
+    mkdir -p "$run_dir/keys" "$run_dir/peers" "$run_dir/control"
+    python3 deploy/integration/provision-i2.py \
+        --issuer "$BANK_ISSUER" \
+        --env-file ".local/$BANK_WORKSPACE/private.env" \
+        --run-prefix "$prefix" \
+        --out-file "$run_dir/users.json" >/dev/null
+    java -cp "$cp_java" bank.bootstrap.InstitutionalSeeder seed \
+        "$run_dir/users.json" "$run_dir/seed.json"
+}
+
+echo "Phase 1/4: baseline-uninterrupted (full 4-quarter bank year + governance controls)"
+seed_run_dir baseline-uninterrupted yrbu
+start_inst_server "$out_dir/baseline-uninterrupted"
+"$bin_dir/bankyear" -mode baseline-uninterrupted -phase all \
+    -origin "$BANK_ORIGIN" -issuer "$BANK_ISSUER" \
+    -seed "$out_dir/baseline-uninterrupted/seed.json" \
+    -users "$out_dir/baseline-uninterrupted/users.json" \
+    -report "$out_dir/baseline-uninterrupted/year-report.json" \
+    -peer-bin "$bin_dir/peerledger" \
+    -peer-dir "$out_dir/baseline-uninterrupted/peers"
+stop_inst_server
+export_pg_run "$out_dir/baseline-uninterrupted"
+
+echo "Phase 2/4: baseline-resumed (mTLS PauseRun -> stack + server restart -> foreign cert denial -> ResumeRun -> idempotent retry)"
+seed_run_dir baseline-resumed yrbr
+cp "$out_dir/baseline-resumed/seed.json" "$out_dir/baseline-resumed/control/seed.json"
+./acceptance/I2/control-identity "$out_dir/baseline-resumed/control"
+start_inst_server "$out_dir/baseline-resumed"
+"$bin_dir/bankyear" -mode baseline-resumed -phase part1 \
+    -origin "$BANK_ORIGIN" -issuer "$BANK_ISSUER" \
+    -seed "$out_dir/baseline-resumed/seed.json" \
+    -users "$out_dir/baseline-resumed/users.json" \
+    -report "$out_dir/baseline-resumed/year-report.json" \
+    -peer-bin "$bin_dir/peerledger" \
+    -peer-dir "$out_dir/baseline-resumed/peers" \
+    -control-dir "$out_dir/baseline-resumed/control" \
+    -bankctl "$bin_dir/bankctl"
+stop_inst_server
+echo "Restarting PostgreSQL + Keycloak stack and InstitutionalServer..."
+bank_stack restart >/dev/null
+start_inst_server "$out_dir/baseline-resumed"
+"$bin_dir/bankyear" -mode baseline-resumed -phase part2 \
+    -origin "$BANK_ORIGIN" -issuer "$BANK_ISSUER" \
+    -seed "$out_dir/baseline-resumed/seed.json" \
+    -users "$out_dir/baseline-resumed/users.json" \
+    -report "$out_dir/baseline-resumed/year-report.json" \
+    -peer-bin "$bin_dir/peerledger" \
+    -peer-dir "$out_dir/baseline-resumed/peers" \
+    -control-dir "$out_dir/baseline-resumed/control" \
+    -bankctl "$bin_dir/bankctl"
+stop_inst_server
+export_pg_run "$out_dir/baseline-resumed"
+
+echo "Phase 3/4: stress-deposit-flight (LCR < 100% while solvent -> 90d secured liquidity recovery -> year close)"
+seed_run_dir stress-deposit-flight yrsdf
+start_inst_server "$out_dir/stress-deposit-flight"
+"$bin_dir/bankyear" -mode stress-deposit-flight -phase all \
+    -origin "$BANK_ORIGIN" -issuer "$BANK_ISSUER" \
+    -seed "$out_dir/stress-deposit-flight/seed.json" \
+    -users "$out_dir/stress-deposit-flight/users.json" \
+    -report "$out_dir/stress-deposit-flight/year-report.json"
+stop_inst_server
+export_pg_run "$out_dir/stress-deposit-flight"
+
+echo "Phase 4/4: stress-credit-loss (negative equity insolvency with positive cash -> +100B recapitalization -> year close)"
+seed_run_dir stress-credit-loss yrscl
+start_inst_server "$out_dir/stress-credit-loss"
+"$bin_dir/bankyear" -mode stress-credit-loss -phase all \
+    -origin "$BANK_ORIGIN" -issuer "$BANK_ISSUER" \
+    -seed "$out_dir/stress-credit-loss/seed.json" \
+    -users "$out_dir/stress-credit-loss/users.json" \
+    -report "$out_dir/stress-credit-loss/year-report.json"
+stop_inst_server
+export_pg_run "$out_dir/stress-credit-loss"
+
+python3 acceptance/I2/check_year.py "$out_dir" "$out_dir/year-comparison.json"

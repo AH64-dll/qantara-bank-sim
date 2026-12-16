@@ -105,6 +105,40 @@ public final class KeycloakVerifier {
         }
     }
 
+    public VerifiedToken exchangePasswordGrant(String clientId, String username, String password) {
+        if (!ALLOWED_CLIENTS.contains(clientId) || "bank-kiosk".equals(clientId) || "bank-worker".equals(clientId)) {
+            throw new AuthException("Unsupported OIDC client for interactive login");
+        }
+        if (username == null || username.isBlank() || password == null || password.isBlank()) {
+            throw new AuthException("Missing OIDC credentials");
+        }
+        String form = "grant_type=password"
+                + "&client_id=" + enc(clientId)
+                + "&username=" + enc(username)
+                + "&password=" + enc(password)
+                + "&scope=" + enc("openid profile");
+        HttpRequest req = HttpRequest.newBuilder(tokenUri)
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .build();
+        try {
+            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                throw new AuthException("OIDC password exchange failed");
+            }
+            JsonNode json = MAPPER.readTree(resp.body());
+            String accessToken = json.path("access_token").asText("");
+            if (accessToken.isBlank()) {
+                throw new AuthException("Missing access_token in token response");
+            }
+            return verifyAccessToken(accessToken);
+        } catch (IOException | InterruptedException ex) {
+            if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new AuthException("OIDC token endpoint unreachable");
+        }
+    }
+
     public VerifiedToken verifyAccessToken(String jwt) {
         if (jwt == null || jwt.isBlank()) {
             throw new AuthException("Missing bearer token");
