@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "rootDir": "../..",
+    "outDir": "build/test-js"
+  },
+  "include": [
+    "src/i18n.ts",
+    "tests/**/*.ts",
+    "../shared/src/money.ts",
+    "../shared/src/contracts.ts",
+    "../../contracts/generated/ts/index.ts"
+  ]
+}

@@ -13,3 +13,4 @@ evidence/*/*/
 dist/
 playwright-report/
 test-results/
+clients/desktop/native-shell/target/

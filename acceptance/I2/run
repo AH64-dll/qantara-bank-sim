@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ROOT_DIR="$PWD"
+
+export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
+export PATH="$JAVA_HOME/bin:$PATH"
+export EVIDENCE=${EVIDENCE:-"evidence/I2/$(date -u +%Y%m%dT%H%M%SZ)-$$"}
+mkdir -p "$ROOT_DIR/$EVIDENCE"
+
+for tool in java go node npm python3 cargo rustc podman pdftotext sha256sum openssl curl; do
+  command -v "$tool" >/dev/null || { echo "UNAVAILABLE: Missing prerequisite $tool" >&2; exit 2; }
+done
+
+for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview clients/oversight clients/controller; do
+  [[ -f "$ROOT_DIR/$pkg/package.json" && -f "$ROOT_DIR/$pkg/package-lock.json" ]] || {
+    echo "UNAVAILABLE: Missing package.json or package-lock.json in $pkg" >&2
+    exit 2
+  }
+done
+
+echo "I2 complete institutional simulation · EG01..EG10 · $(git rev-parse HEAD 2>/dev/null || echo "${BANK_SOURCE_REVISION:-archive}")"
+
+# 1. Build Java classes & verify cross-language gRPC WorkerControl contract
+./gradlew -q classes
+cp_java=$(./gradlew -q printRuntimeClasspath)
+./contracts/worker/check 2>&1 | tee "$ROOT_DIR/$EVIDENCE/worker-contract.log"
+
+# 2. Go unit + concurrency race tests across simulation & peers
+go test -race -count=1 ./simulation/... ./peers/... 2>&1 | tee "$ROOT_DIR/$EVIDENCE/go-race.log"
+
+# 3. Authenticated simulated banking day & worker crash/recovery proof
+EVIDENCE="$ROOT_DIR/$EVIDENCE/day" ./acceptance/I2/day 2>&1 | tee "$ROOT_DIR/$EVIDENCE/i2-day.log"
+
+# 4. Accelerated institutional year across 4 isolated runs (baseline, resume, deposit-flight, credit-loss)
+./acceptance/I2/year "$ROOT_DIR/$EVIDENCE/year" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/i2-year.log"
+
+# 5. Locked offline dependency install, typecheck, unit tests & production builds for all 6 client packages
+for pkg in clients/web/apps clients/desktop clients/kiosk clients/mobile/web-preview clients/oversight clients/controller; do
+  pushd "$ROOT_DIR/$pkg" >/dev/null
+  npm ci --ignore-scripts --no-audit --no-fund --offline
+  if [[ "$pkg" == "clients/oversight" || "$pkg" == "clients/controller" ]]; then
+    npm run test 2>&1 | tee "$ROOT_DIR/$EVIDENCE/$(basename "$pkg")-unit.log"
+  elif [[ "$pkg" == "clients/web/apps" ]]; then
+    npm run typecheck
+    npm run test:unit 2>&1 | tee "$ROOT_DIR/$EVIDENCE/web-apps-unit.log"
+  else
+    npm run typecheck
+  fi
+  npm run build
+  popd >/dev/null
+done
+
+# 6. Verify Playwright Chromium browser binary availability
+if ! (cd "$ROOT_DIR/clients/web/apps" && node -e 'import("playwright").then(async ({chromium}) => { const p = chromium.executablePath(); const fs = await import("node:fs"); if (!p || !fs.existsSync(p)) { console.error("UNAVAILABLE: Playwright Chromium missing at " + p); process.exit(2); } })'); then
+  exit 2
+fi
+
+# 7. Package both Rust loopback desktop shells & verify --self-check
+"$ROOT_DIR/clients/desktop/package-desktop.sh" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/desktop-shell-build.log"
+"$ROOT_DIR/clients/controller/package-controller-desktop.sh" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/controller-shell-build.log"
+
+# 8. Boot live PostgreSQL + Keycloak + InstitutionalServer + both Rust shells for 10-channel E2E verification
+ch_tmp=$(mktemp -d /tmp/qantara-i2-channels-XXXXXX)
+srv_pid=""
+teller_pid=""
+ctrl_pid=""
+
+source "$ROOT_DIR/deploy/local/test-db"
+
+cleanup_channels() {
+  for p in "${ctrl_pid:-}" "${teller_pid:-}" "${srv_pid:-}"; do
+    if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then
+      kill "$p" 2>/dev/null || true
+      wait "$p" 2>/dev/null || true
+    fi
+  done
+  cleanup_db || true
+  rm -rf -- "$ch_tmp"
+}
+trap cleanup_channels EXIT
+
+mkdir -p "$ch_tmp/keys"
+python3 deploy/integration/provision-i2.py \
+  --issuer "$BANK_ISSUER" \
+  --env-file ".local/$BANK_WORKSPACE/private.env" \
+  --run-prefix i2ch \
+  --out-file "$ch_tmp/users.json"
+
+java -cp "$cp_java" bank.bootstrap.InstitutionalSeeder seed "$ch_tmp/users.json" "$ch_tmp/seed.json"
+
+BANK_KEY_DIR="$ch_tmp/keys" \
+BANK_I2_USERS_FILE="$ch_tmp/users.json" \
+BANK_I2_SEED_FILE="$ch_tmp/seed.json" \
+BANK_HTTP_PORT=0 \
+BANK_PORT_FILE="$ch_tmp/api.port" \
+BANK_WEB_APPS_DIR="$ROOT_DIR/clients/web/apps/dist" \
+BANK_DESKTOP_DIR="$ROOT_DIR/clients/desktop/dist" \
+BANK_KIOSK_DIR="$ROOT_DIR/clients/kiosk/dist" \
+BANK_MOBILE_DIR="$ROOT_DIR/clients/mobile/web-preview/dist" \
+BANK_OVERSIGHT_DIR="$ROOT_DIR/clients/oversight/dist" \
+BANK_CONTROLLER_DIR="$ROOT_DIR/clients/controller/dist" \
+java -cp "$cp_java" bank.bootstrap.InstitutionalServer >"$ch_tmp/server.log" 2>&1 &
+srv_pid=$!
+
+api_port=""
+for ((i=0; i<60; i++)); do
+  if [[ -s "$ch_tmp/api.port" ]]; then
+    cand=$(tr -d '[:space:]' < "$ch_tmp/api.port")
+    if curl -fsS --max-time 2 "http://127.0.0.1:$cand/health" >/dev/null 2>&1; then
+      api_port="$cand"
+      break
+    fi
+  fi
+  kill -0 "$srv_pid" 2>/dev/null || { tail -n 50 "$ch_tmp/server.log" >&2; exit 1; }
+  sleep 0.5
+done
+[[ -n "$api_port" ]] || { echo "InstitutionalServer failed to become ready" >&2; tail -n 50 "$ch_tmp/server.log" >&2; exit 1; }
+
+"$ROOT_DIR/clients/desktop/build/bundle/qantara-desktop-linux-x86_64/bin/qantara-desktop" \
+  --bundle-dir "$ROOT_DIR/clients/desktop/build/bundle/qantara-desktop-linux-x86_64/share/www" \
+  --listen 127.0.0.1:0 \
+  --api-upstream "127.0.0.1:$api_port" >"$ch_tmp/teller.log" 2>&1 &
+teller_pid=$!
+
+teller_url=""
+for ((i=0; i<40; i++)); do
+  if grep -q "QANTARA_DESKTOP_LISTENING " "$ch_tmp/teller.log"; then
+    teller_url=$(awk '/QANTARA_DESKTOP_LISTENING /{print $2; exit}' "$ch_tmp/teller.log")
+    break
+  fi
+  kill -0 "$teller_pid" 2>/dev/null || { tail -n 30 "$ch_tmp/teller.log" >&2; exit 1; }
+  sleep 0.25
+done
+[[ -n "$teller_url" ]] || { echo "Teller desktop shell failed to listen" >&2; tail -n 30 "$ch_tmp/teller.log" >&2; exit 1; }
+
+"$ROOT_DIR/clients/controller/build/bundle/qantara-controller-desktop-linux-x86_64/bin/qantara-controller-desktop" \
+  --bundle-dir "$ROOT_DIR/clients/controller/build/bundle/qantara-controller-desktop-linux-x86_64/web" \
+  --listen 127.0.0.1:0 \
+  --api-upstream "127.0.0.1:$api_port" >"$ch_tmp/ctrl.log" 2>&1 &
+ctrl_pid=$!
+
+ctrl_url=""
+for ((i=0; i<40; i++)); do
+  if grep -q "QANTARA_DESKTOP_LISTENING " "$ch_tmp/ctrl.log"; then
+    ctrl_url=$(awk '/QANTARA_DESKTOP_LISTENING /{print $2; exit}' "$ch_tmp/ctrl.log")
+    break
+  fi
+  kill -0 "$ctrl_pid" 2>/dev/null || { tail -n 30 "$ch_tmp/ctrl.log" >&2; exit 1; }
+  sleep 0.25
+done
+[[ -n "$ctrl_url" ]] || { echo "Controller desktop shell failed to listen" >&2; tail -n 30 "$ch_tmp/ctrl.log" >&2; exit 1; }
+
+EVIDENCE_DIR="$ROOT_DIR/$EVIDENCE" \
+BANK_BASE_URL="http://127.0.0.1:$api_port" \
+TELLER_DESKTOP_URL="$teller_url" \
+CONTROLLER_DESKTOP_URL="$ctrl_url" \
+CHANNELS_FIXTURE="$ROOT_DIR/acceptance/fixtures/channels.json" \
+node "$ROOT_DIR/acceptance/I2/verify_i2_channels.mjs" 2>&1 | tee "$ROOT_DIR/$EVIDENCE/i2-channels.log"
+
+# 9. Validate channel-evidence.json independently against acceptance/fixtures/channels.json
+python3 acceptance/I2/check_channels.py acceptance/fixtures/channels.json "$ROOT_DIR/$EVIDENCE/channel-evidence.json"
+
+# 10. Record cryptographic digests of manifests and run artifacts
+sha256sum \
+  acceptance/fixtures/channels.json \
+  clients/web/apps/package.json \
+  clients/web/apps/package-lock.json \
+  clients/desktop/package.json \
+  clients/desktop/package-lock.json \
+  clients/kiosk/package.json \
+  clients/kiosk/package-lock.json \
+  clients/mobile/web-preview/package.json \
+  clients/mobile/web-preview/package-lock.json \
+  clients/oversight/package.json \
+  clients/oversight/package-lock.json \
+  clients/controller/package.json \
+  clients/controller/package-lock.json \
+  "$ROOT_DIR/$EVIDENCE/day/report.json" \
+  "$ROOT_DIR/$EVIDENCE/year/year-comparison.json" \
+  "$ROOT_DIR/$EVIDENCE/year/baseline-uninterrupted/year-report.json" \
+  "$ROOT_DIR/$EVIDENCE/year/baseline-resumed/year-report.json" \
+  "$ROOT_DIR/$EVIDENCE/year/stress-deposit-flight/year-report.json" \
+  "$ROOT_DIR/$EVIDENCE/year/stress-credit-loss/year-report.json" \
+  "$ROOT_DIR/$EVIDENCE/channel-evidence.json" \
+  "$ROOT_DIR/$EVIDENCE/i2-channel-report.json" >"$ROOT_DIR/$EVIDENCE/artifacts.sha256"
+
+echo "I2_VERIFICATION_COMPLETE (note: tauri-webkit2gtk-linux, flutter-android, flutter-ios reported UNPROVISIONED_ON_HOST in i2-channel-report.json)"

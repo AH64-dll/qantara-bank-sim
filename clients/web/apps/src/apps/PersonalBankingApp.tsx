@@ -541,7 +541,7 @@ export function PersonalBankingApp() {
               <div>
                 <Bidi mono>{c.complaintId}</Bidi> ·{" "}
                 <StatusChip status={c.status === "ESCALATED" || c.status === "OBJECTED_SECOND_REVIEW" ? "POSTED" : "PENDING"} />{" "}
-                <span>({p3StatusLabel(locale, c.status)})</span>
+                <Bidi>{`(${p3StatusLabel(locale, c.status)})`}</Bidi>
               </div>
               <div>{locale === "ar" ? c.customerSafeNoteAr : c.customerSafeNoteEn}</div>
               <div style={{ fontSize: "0.75rem" }}>

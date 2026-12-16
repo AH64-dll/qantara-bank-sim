@@ -208,7 +208,10 @@ public final class InstitutionalServer implements AutoCloseable {
             }
             if ("/api/v1/auth/me".equals(path) && "GET".equals(method)) {
                 SessionStore.AuthenticatedActor actor = authenticate(ex, false);
-                sendJson(ex, 200, opsHandler.buildBffSession(actor));
+                ObjectNode sess = opsHandler.buildBffSession(actor);
+                ObjectNode resp = sess.deepCopy();
+                resp.set("session", sess);
+                sendJson(ex, 200, resp);
                 return;
             }
             if (path.startsWith("/auth/")) {
@@ -443,7 +446,10 @@ public final class InstitutionalServer implements AutoCloseable {
         }
         if ("/auth/me".equals(path) && "GET".equals(method)) {
             SessionStore.AuthenticatedActor actor = authenticate(ex, false);
-            sendJson(ex, 200, opsHandler.buildBffSession(actor));
+            ObjectNode sess = opsHandler.buildBffSession(actor);
+            ObjectNode resp = sess.deepCopy();
+            resp.set("session", sess);
+            sendJson(ex, 200, resp);
             return;
         }
         sendBilingualError(ex, 404, "NOT_FOUND", correlationId, "Not found", "غير موجود");

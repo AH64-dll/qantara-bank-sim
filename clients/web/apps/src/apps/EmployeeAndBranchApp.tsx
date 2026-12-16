@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useP3 } from "../P3Context.js";
 import { p3BoolLabel, p3StatusLabel } from "../p3i18n.js";
 import { p3Api } from "../p3api.js";
+import { instApi } from "../instApi.js";
 import { Bidi, Money, StatusChip } from "../P3Shell.js";
 
 export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) {
@@ -11,6 +12,7 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
   const [murabahaPossessed, setMurabahaPossessed] = useState(true);
   const [witness1, setWitness1] = useState("witness-B-01");
   const [witness2, setWitness2] = useState("witness-B-02");
+  const [instOutput, setInstOutput] = useState<string | null>(null);
 
   if (!session) {
     return (
@@ -384,6 +386,163 @@ export function EmployeeAndBranchApp({ mode }: { mode: "employee" | "branch" }) 
           {eg07Result && (
             <div role="alert" className="alert alert--danger" data-testid="eg07-denial-result">
               {eg07Result}
+            </div>
+          )}
+        </section>
+
+        {/* E08-E15 & E18 Institutional Finance, Governance, Audit, AML & Privacy Workspaces */}
+        <section className="card" aria-labelledby="inst-emp-heading" data-testid="inst-workspaces-card">
+          <h2 id="inst-emp-heading" className="card__title">
+            {t("emp.instTitle")}
+          </h2>
+          <p style={{ margin: 0 }}>{t("emp.instSubtitle")}</p>
+          <div className="cluster">
+            <button type="button" className="btn" onClick={() => void signInAs("treasury-dealer")} data-testid="inst-signin-td">
+              treasury-dealer
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("head-of-risk")} data-testid="inst-signin-hor">
+              head-of-risk
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("compliance-officer")} data-testid="inst-signin-comp">
+              compliance-officer
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("aml-officer")} data-testid="inst-signin-aml">
+              aml-officer
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("privacy-officer")} data-testid="inst-signin-priv">
+              privacy-officer
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("finance-controller")} data-testid="inst-signin-fc">
+              finance-controller
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("internal-auditor")} data-testid="inst-signin-ia">
+              internal-auditor
+            </button>
+            <button type="button" className="btn" onClick={() => void signInAs("ext-aud-1")} data-testid="inst-signin-ea1">
+              ext-aud-1
+            </button>
+          </div>
+          <div className="grid-2">
+            <div className="metric-box">
+              <strong>{t("emp.e08")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e08-ladder-btn"
+                onClick={() => void instApi.getLadder().then((r) => setInstOutput(JSON.stringify(r)))}
+              >
+                {t("emp.e08Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e09")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e09-risk-btn"
+                onClick={() => void instApi.evalRisk().then((r) => setInstOutput(JSON.stringify(r)))}
+              >
+                {t("emp.e09Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e10")}</strong>
+              <div className="cluster">
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="e10-compliance-btn"
+                  onClick={() => void instApi.getComplianceReports().then((r) => setInstOutput(JSON.stringify(r)))}
+                >
+                  {t("emp.e10Btn")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--danger"
+                  data-testid="e10-suppress-btn"
+                  onClick={() => void instApi.probeSuppression().then((r) => setInstOutput(JSON.stringify(r)))}
+                >
+                  {t("emp.e10SuppressBtn")}
+                </button>
+              </div>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e11")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e11-aml-btn"
+                onClick={() => void instApi.getAmlCases().then((r) => setInstOutput(JSON.stringify(r)))}
+              >
+                {t("emp.e11Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e13")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e13-audit-btn"
+                onClick={() =>
+                  void instApi.getSnapshots().then(async (snaps) => {
+                    const rawData = snaps.data as Array<{ id: string }> | { snapshots?: Array<{ id: string }> } | undefined;
+                    const arr = Array.isArray(rawData) ? rawData : (rawData?.snapshots ?? []);
+                    if (arr.length > 0) {
+                      const res = await instApi.inspectSnapshot(arr[0].id, "INTERNAL_AUDITOR");
+                      setInstOutput(JSON.stringify(res));
+                    } else setInstOutput(JSON.stringify(snaps));
+                  })
+                }
+              >
+                {t("emp.e13Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e14")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e14-governance-btn"
+                onClick={() => void instApi.verifyGovernance().then((r) => setInstOutput(JSON.stringify(r)))}
+              >
+                {t("emp.e14Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e15")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e15-external-audit-btn"
+                onClick={() =>
+                  void instApi.getSnapshots().then(async (snaps) => {
+                    const rawData = snaps.data as Array<{ id: string }> | { snapshots?: Array<{ id: string }> } | undefined;
+                    const arr = Array.isArray(rawData) ? rawData : (rawData?.snapshots ?? []);
+                    if (arr.length > 0) {
+                      const res = await instApi.inspectSnapshot(arr[0].id, "EXTERNAL_AUDITOR");
+                      setInstOutput(JSON.stringify(res));
+                    } else setInstOutput(JSON.stringify(snaps));
+                  })
+                }
+              >
+                {t("emp.e15Btn")}
+              </button>
+            </div>
+            <div className="metric-box">
+              <strong>{t("emp.e18")}</strong>
+              <button
+                type="button"
+                className="btn"
+                data-testid="e18-privacy-btn"
+                onClick={() => void instApi.getPrivacyDisclosures().then((r) => setInstOutput(JSON.stringify(r)))}
+              >
+                {t("emp.e18Btn")}
+              </button>
+            </div>
+          </div>
+          {instOutput && (
+            <div role="status" className="alert alert--info" data-testid="inst-workspace-output">
+              <Bidi mono>{instOutput}</Bidi>
             </div>
           )}
         </section>
