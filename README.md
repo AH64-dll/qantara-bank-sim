@@ -45,4 +45,29 @@ Open the local URL printed by Vite and use Alt+L to switch languages. These scre
 
 Run `./verify D1` on a configured local host. The suite creates a disposable PostgreSQL and Keycloak stack, opens synthetic current accounts and posts a two-branch payroll. It restarts the stack between approval and retry. It checks the closing balances, then exercises reversal, hold capture and a second payroll. The test tears down its stack on exit. Its private evidence contains only synthetic identifiers and logs.
 
-Run `acceptance/verify-export D1` to verify the committed revision without local edits. See the [review register](evidence/REVIEWS.md) for pending approvals. D1 exercises Java services directly. The integrated browser and HTTP service belong to D2.
+Run `acceptance/verify-export D1` to verify the committed revision without local edits. See the [review register](evidence/REVIEWS.md) for approvals and scope. D1 exercises Java services directly. The integrated browser and HTTP service belong to D2, institutional simulation to I2, and production-parity container operations, observability, WAL PITR recovery, and multi-user load qualification to R1.
+
+## Run the real local multi-user bank
+
+Start a production-parity containerized bank locally (`deploy/private/bank-ops`) backed by PostgreSQL 17.7 with WAL archiving, Keycloak 26.4.7, bounded JDBC connection pooling, single-writer fencing, and live Prometheus observability (`/observability/`, `/metrics`), seeded with 5 branches, 10,000 synthetic customers, 200 employees, and 100 real Keycloak logins:
+
+```sh
+# 1. Build image, start db + identity + bank, migrate 001..090, and seed Small 10k cohort
+deploy/private/bank-ops mybank init --scale small
+
+# 2. Check health, readiness, and writer lease status
+deploy/private/bank-ops mybank status
+
+# 3. Run multi-user load + branch hotspots + EN/AR live SSE pair checks
+deploy/private/bank-ops mybank load --rate 25 --duration 20s --hotspots --sse-pairs 4
+
+# 4. Physical PITR backup & isolated WAL replay restore drill
+deploy/private/bank-ops mybank backup snap-01
+deploy/private/bank-ops mybank restore-isolated snap-01 restore-drill --replay-latest-wal
+
+# 5. Stop or permanently destroy disposable workspace
+deploy/private/bank-ops mybank down
+deploy/private/bank-ops mybank destroy egsim_r1_mybank
+```
+
+Open the printed `http://127.0.0.1:<port>/` URL for all ten banking channels and `/observability/`. Run `./verify R1` or `./acceptance/verify-export R1` to execute the full release qualification suite.

@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bank-server-egress-isolation
+  namespace: qantara-bank-sim
+spec:
+  podSelector:
+    matchLabels:
+      app: qantara-bank-server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              simulation: "true"
+  egress:
+    # Allow intra-namespace traffic only (PostgreSQL, Keycloak, internal loadgen); block external internet/live payment rails.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: qantara-bank-sim
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

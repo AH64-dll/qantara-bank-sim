@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qantara-bank-server
+  namespace: qantara-bank-sim
+  labels:
+    app: qantara-bank-server
+    simulation: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: qantara-bank-server
+  template:
+    metadata:
+      labels:
+        app: qantara-bank-server
+        simulation: "true"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 0
+      containers:
+        - name: bank-server
+          image: localhost/qantara-bank-server:r1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: bank-sim-config
+            - secretRef:
+                name: bank-sim-db-credentials
+          env:
+            - name: BANK_WRITER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "1Gi"
+            limits:
+              cpu: "4000m"
+              memory: "4Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qantara-bank-server
+  namespace: qantara-bank-sim
+spec:
+  type: ClusterIP
+  selector:
+    app: qantara-bank-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -1,0 +1,3 @@
+services:
+  bank:
+    userns_mode: keep-id

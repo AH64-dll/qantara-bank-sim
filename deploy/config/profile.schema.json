@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qantara.simulation.invalid/schemas/deploy-profile.v1.json",
+  "title": "Qantara Simulated Bank Deployment Profile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "profile",
+    "environmentLabel",
+    "policy",
+    "chart",
+    "calendar",
+    "adapters",
+    "imageDigests",
+    "database",
+    "pool",
+    "writer",
+    "recoveryObjectives",
+    "scaleTarget",
+    "governance"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "qantara.deploy.v1" },
+    "profile": { "enum": ["local", "private", "cloud"] },
+    "environmentLabel": { "type": "string", "pattern": "^SIM-[A-Z0-9-]{2,32}$" },
+    "policy": { "const": "ORG-1" },
+    "chart": { "const": "EGP-1" },
+    "calendar": { "const": "Africa/Cairo" },
+    "adapters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payment", "message", "externalUrlForbidden"],
+      "properties": {
+        "payment": { "const": "simulated" },
+        "message": { "const": "simulated" },
+        "externalUrlForbidden": { "const": true }
+      }
+    },
+    "imageDigests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["postgres", "keycloak", "bankServer"],
+      "properties": {
+        "postgres": { "type": "string", "pattern": "^.+@sha256:[a-f0-9]{64}$" },
+        "keycloak": { "type": "string", "pattern": "^.+@sha256:[a-f0-9]{64}$" },
+        "bankServer": { "type": "string", "pattern": "^[a-z0-9./:_-]+(:[a-zA-Z0-9._-]+|@sha256:[a-f0-9]{64})$" }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["walLevel", "walArchiving", "synchronousCommit", "maxConnections"],
+      "properties": {
+        "walLevel": { "enum": ["replica", "logical"] },
+        "walArchiving": { "const": true },
+        "synchronousCommit": { "const": "on" },
+        "maxConnections": { "type": "integer", "minimum": 50, "maximum": 10000 }
+      }
+    },
+    "pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxSize", "minIdle", "borrowTimeoutMs", "statementTimeoutMs"],
+      "properties": {
+        "maxSize": { "type": "integer", "minimum": 4, "maximum": 512 },
+        "minIdle": { "type": "integer", "minimum": 1, "maximum": 128 },
+        "borrowTimeoutMs": { "type": "integer", "minimum": 500, "maximum": 60000 },
+        "statementTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 }
+      }
+    },
+    "writer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["singleWriterFencing", "leaseTtlSeconds"],
+      "properties": {
+        "singleWriterFencing": { "const": true },
+        "leaseTtlSeconds": { "type": "integer", "minimum": 6, "maximum": 300 }
+      }
+    },
+    "recoveryObjectives": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rpoLostCommittedTx", "rtoSecondsMax"],
+      "properties": {
+        "rpoLostCommittedTx": { "const": 0 },
+        "rtoSecondsMax": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    },
+    "scaleTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileName", "branches", "customers", "employees", "concurrentSessions", "commandsPerSecond"],
+      "properties": {
+        "profileName": { "enum": ["smoke", "small", "medium", "national", "custom"] },
+        "branches": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "customers": { "type": "integer", "minimum": 1, "maximum": 50000000 },
+        "employees": { "type": "integer", "minimum": 1, "maximum": 500000 },
+        "concurrentSessions": { "type": "integer", "minimum": 1, "maximum": 500000 },
+        "commandsPerSecond": { "type": "integer", "minimum": 1, "maximum": 100000 }
+      }
+    },
+    "governance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "budgetUsdMax", "expiresUtc", "cleanupProcedure", "publicAccessApproved"],
+      "properties": {
+        "owner": { "type": "string", "minLength": 2 },
+        "budgetUsdMax": { "type": "number", "minimum": 0 },
+        "expiresUtc": { "type": "string", "minLength": 10 },
+        "cleanupProcedure": { "type": "string", "minLength": 5 },
+        "publicAccessApproved": { "type": "boolean" }
+      }
+    }
+  }
+}

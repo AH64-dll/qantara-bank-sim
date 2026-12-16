@@ -1,0 +1,453 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ROOT_DIR="$PWD"
+umask 077
+
+export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
+export PATH="$JAVA_HOME/bin:$PATH"
+
+[[ "${PAYMENT_ADAPTER-simulated}" = simulated && "${MESSAGE_ADAPTER-simulated}" = simulated && -z "${PAYMENT_URL:-}" && -z "${MESSAGE_URL:-}" ]] || {
+  echo 'EG01: Only simulated adapters are supported' >&2
+  exit 2
+}
+
+NAME=${1:-}
+ACTION=${2:-}
+[[ "$NAME" =~ ^[a-z][a-z0-9]{0,23}$ ]] || {
+  echo 'Usage: deploy/private/bank-ops NAME <init|up|down|status|logs|upgrade|rollback|fence|backup|restore-isolated|load|reconcile|sql|destroy> [args...]' >&2
+  exit 2
+}
+
+STATE_DIR="$ROOT_DIR/.local/private/$NAME"
+RUNTIME_DIR="$STATE_DIR/runtime"
+BACKUPS_DIR="$STATE_DIR/backups"
+PROJECT="egsim_r1_$NAME"
+
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  CONTAINER_CLI=(docker)
+  COMPOSE=(docker compose)
+  COMPOSE_FILES=(-f "$ROOT_DIR/deploy/private/compose.yaml")
+elif command -v podman >/dev/null 2>&1 && command -v uvx >/dev/null 2>&1; then
+  CONTAINER_CLI=(podman)
+  COMPOSE=(uvx --from podman-compose==1.5.0 podman-compose)
+  COMPOSE_FILES=(-f "$ROOT_DIR/deploy/private/compose.yaml" -f "$ROOT_DIR/deploy/private/compose.podman.yaml")
+elif command -v podman >/dev/null 2>&1 && command -v podman-compose >/dev/null 2>&1; then
+  CONTAINER_CLI=(podman)
+  COMPOSE=(podman-compose)
+  COMPOSE_FILES=(-f "$ROOT_DIR/deploy/private/compose.yaml" -f "$ROOT_DIR/deploy/private/compose.podman.yaml")
+else
+  echo 'UNAVAILABLE: Install Docker Compose v2 or rootless Podman + uvx' >&2
+  exit 2
+fi
+
+load_env() {
+  [[ -f "$STATE_DIR/private.env" ]] || { echo "Unknown private workspace $NAME (run init first)" >&2; exit 2; }
+  while IFS='=' read -r key value; do
+    [[ -n "$key" && ! "$key" =~ ^# ]] || continue
+    export "$key=$value"
+  done < "$STATE_DIR/private.env"
+  export BANK_RUNTIME_DIR="$RUNTIME_DIR"
+}
+
+stack() {
+  "${COMPOSE[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT" "$@"
+}
+
+db_container() {
+  "${CONTAINER_CLI[@]}" ps --format '{{.ID}} {{.Names}}' \
+    | awk -v p="$PROJECT" '$2 ~ "^" p "[_-]db([_-][0-9]+)?$" {print $1; exit}'
+}
+
+db_exec() {
+  local cid
+  cid=$(db_container)
+  [[ -n "$cid" ]] || return 1
+  "${CONTAINER_CLI[@]}" exec -i "$cid" "$@"
+}
+
+sql_exec() {
+  db_exec psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d bank "$@"
+}
+
+wait_wal_archived() {
+  local wal
+  wal=$(sql_exec -c "SELECT pg_walfile_name(pg_current_wal_lsn())")
+  sql_exec -c "CHECKPOINT; SELECT pg_switch_wal();" >/dev/null
+  for ((i=0; i<30; i++)); do
+    if db_exec test -f "/var/lib/postgresql/wal_archive/$wal"; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "WAL archive segment $wal timed out" >&2
+  return 1
+}
+
+java_cp() {
+  if [[ ! -d "$ROOT_DIR/build/classes/java/main" ]]; then
+    "$ROOT_DIR/gradlew" -q classes
+  fi
+  "$ROOT_DIR/gradlew" -q printRuntimeClasspath
+}
+
+wait_infra_ready() {
+  local issuer="http://127.0.0.1:$BANK_ID_PORT/realms/bank-sim"
+  for ((i=0; i<120; i++)); do
+    if sql_exec -c 'SELECT 1' >/dev/null 2>&1 && curl -fsS --max-time 2 "$issuer/.well-known/openid-configuration" 2>/dev/null |
+       python3 -c 'import sys,json; sys.exit(json.load(sys.stdin)["issuer"]!=sys.argv[1])' "$issuer" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Infrastructure for $NAME did not become ready" >&2
+  stack ps >&2 || true
+  return 1
+}
+
+wait_bank_ready() {
+  local url="http://127.0.0.1:$BANK_HTTP_PORT/readyz"
+  for ((i=0; i<90; i++)); do
+    if curl -fsS --max-time 2 "$url" 2>/dev/null |
+       python3 -c 'import sys,json; sys.exit(0 if json.load(sys.stdin).get("ready") is True else 1)' 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "Containerized qantara-bank-server for $NAME failed readiness check" >&2
+  stack logs bank >&2 || true
+  return 1
+}
+
+set_env_var() {
+  local key="$1" val="$2"
+  python3 - "$STATE_DIR/private.env" "$key" "$val" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+key, val = sys.argv[2], sys.argv[3]
+lines = [l for l in p.read_text(encoding="utf-8").splitlines() if not l.startswith(key + "=")]
+lines.append(f"{key}={val}")
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+p.chmod(0o600)
+PY
+}
+
+shift 2 || { echo "Action required" >&2; exit 2; }
+
+case "$ACTION" in
+  init)
+    SCALE_MODE="small"
+    BRANCHES=5
+    CUSTOMERS=10000
+    EMPLOYEES=200
+    KC_CUSTOMERS=90
+    KC_TELLERS=10
+    IMAGE_TAG="r1"
+    REBUILD_IMG=false
+    PROFILE_FILE="$ROOT_DIR/deploy/private/profile.example.json"
+    ENV_LABEL="SIM-CAIRO-01"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --scale) SCALE_MODE="$2"; shift 2 ;;
+        --branches) BRANCHES="$2"; shift 2 ;;
+        --customers) CUSTOMERS="$2"; shift 2 ;;
+        --employees) EMPLOYEES="$2"; shift 2 ;;
+        --kc-customers) KC_CUSTOMERS="$2"; shift 2 ;;
+        --kc-tellers) KC_TELLERS="$2"; shift 2 ;;
+        --image-tag) IMAGE_TAG="$2"; shift 2 ;;
+        --rebuild) REBUILD_IMG=true; shift ;;
+        --profile) PROFILE_FILE="$2"; shift 2 ;;
+        --env-label) ENV_LABEL="$2"; shift 2 ;;
+        *) echo "Unknown init option: $1" >&2; exit 2 ;;
+      esac
+    done
+    if [[ "$SCALE_MODE" == "smoke" ]]; then
+      BRANCHES=1; CUSTOMERS=100; EMPLOYEES=10; KC_CUSTOMERS=10; KC_TELLERS=1
+    elif [[ "$SCALE_MODE" == "small" ]]; then
+      BRANCHES=5; CUSTOMERS=10000; EMPLOYEES=200; KC_CUSTOMERS=90; KC_TELLERS=10
+    fi
+    [[ ! -e "$STATE_DIR" ]] || { echo "Private workspace $NAME already exists" >&2; exit 2; }
+    python3 "$ROOT_DIR/deploy/config/validate_profile.py" "$PROFILE_FILE" >/dev/null
+    IMAGE_REF="localhost/qantara-bank-server:$IMAGE_TAG"
+    if [[ "$REBUILD_IMG" == true ]] || ! "${CONTAINER_CLI[@]}" image inspect "$IMAGE_REF" >/dev/null 2>&1; then
+      "$ROOT_DIR/deploy/private/build-image.sh" --tag "$IMAGE_TAG"
+    fi
+
+    mkdir -p "$RUNTIME_DIR/keys" "$BACKUPS_DIR"
+    cp "$PROFILE_FILE" "$RUNTIME_DIR/profile.json"
+    python3 - "$IMAGE_REF" "$ENV_LABEL" "$NAME" > "$STATE_DIR/private.env" <<'PY'
+import secrets, socket, sys
+socks = [socket.socket(), socket.socket(), socket.socket()]
+ports = []
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+    ports.append(s.getsockname()[1])
+    s.close()
+print(f"BANK_DB_PORT={ports[0]}")
+print(f"BANK_ID_PORT={ports[1]}")
+print(f"BANK_HTTP_PORT={ports[2]}")
+print("BANK_DB_USER=bank_owner")
+print(f"BANK_DB_PASSWORD={secrets.token_hex(32)}")
+print(f"BANK_ID_PASSWORD={secrets.token_hex(32)}")
+print(f"BANK_SERVER_IMAGE={sys.argv[1]}")
+print(f"BANK_ENV_LABEL={sys.argv[2]}")
+print("BANK_PROFILE=private")
+print(f"BANK_WRITER_ID={sys.argv[3]}-writer-1")
+print("BANK_WRITER_FENCING=true")
+print("BANK_WRITER_LEASE_TTL_SECONDS=30")
+print("BANK_DB_POOL_MAX=48")
+print("BANK_DB_POOL_MIN_IDLE=4")
+print(f"BANK_RUN_PREFIX={sys.argv[3]}")
+PY
+    chmod 600 "$STATE_DIR/private.env"
+    load_env
+
+    stack up -d db identity
+    wait_infra_ready
+    python3 "$ROOT_DIR/deploy/local/migrate.py" | sql_exec
+
+    CP=$(java_cp)
+    export BANK_DB_URL="jdbc:postgresql://127.0.0.1:$BANK_DB_PORT/bank"
+    export BANK_DB_USER BANK_DB_PASSWORD
+    export BANK_ISSUER="http://127.0.0.1:$BANK_ID_PORT/realms/bank-sim"
+
+    python3 "$ROOT_DIR/deploy/integration/provision-i2.py" \
+      --issuer "$BANK_ISSUER" \
+      --env-file "$STATE_DIR/private.env" \
+      --run-prefix "${BANK_RUN_PREFIX}" \
+      --out-file "$RUNTIME_DIR/users.json"
+
+    java -cp "$CP" bank.bootstrap.InstitutionalSeeder seed "$RUNTIME_DIR/users.json" "$RUNTIME_DIR/seed.json"
+    java -cp "$CP" bank.bootstrap.CloseSigner init "$RUNTIME_DIR/keys" >/dev/null
+
+    if [[ "$SCALE_MODE" != "none" ]]; then
+      python3 "$ROOT_DIR/deploy/integration/provision-scale.py" \
+        --issuer "$BANK_ISSUER" \
+        --env-file "$STATE_DIR/private.env" \
+        --run-prefix "${BANK_RUN_PREFIX}" \
+        --keycloak-customers "$KC_CUSTOMERS" \
+        --keycloak-tellers "$KC_TELLERS" \
+        --out-file "$RUNTIME_DIR/scale-users.json"
+
+      java -cp "$CP" bank.bootstrap.ScalePopulationSeeder \
+        --seed-file "$RUNTIME_DIR/seed.json" \
+        --scale-users-file "$RUNTIME_DIR/scale-users.json" \
+        --branches "$BRANCHES" \
+        --customers "$CUSTOMERS" \
+        --employees "$EMPLOYEES" \
+        --out-file "$RUNTIME_DIR/scale-manifest.json"
+    fi
+
+    stack up -d --no-deps bank
+    wait_bank_ready
+
+    RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+    echo "PRIVATE_BANK_READY name=$NAME runId=$RUN_ID scale=$SCALE_MODE"
+    echo "  Portal (all 10 apps):  http://127.0.0.1:$BANK_HTTP_PORT/"
+    echo "  Live Observability:    http://127.0.0.1:$BANK_HTTP_PORT/observability/"
+    echo "  Prometheus Metrics:    http://127.0.0.1:$BANK_HTTP_PORT/metrics"
+    echo "  Keycloak Issuer:       $BANK_ISSUER"
+    echo "  PostgreSQL Loopback:   127.0.0.1:$BANK_DB_PORT (db=bank)"
+    echo "  Private State (0600):  $RUNTIME_DIR"
+    ;;
+
+  up)
+    load_env
+    stack up -d db identity
+    wait_infra_ready
+    python3 "$ROOT_DIR/deploy/local/migrate.py" | sql_exec
+    stack up -d --no-deps bank
+    wait_bank_ready
+    echo "up OK · http://127.0.0.1:$BANK_HTTP_PORT/"
+    ;;
+
+  down)
+    load_env
+    stack down
+    ;;
+
+  status)
+    load_env
+    stack ps
+    echo "--- /health ---"
+    curl -sS --max-time 3 "http://127.0.0.1:$BANK_HTTP_PORT/health" || true
+    echo ""
+    echo "--- /readyz ---"
+    curl -sS --max-time 3 "http://127.0.0.1:$BANK_HTTP_PORT/readyz" || true
+    echo ""
+    if [[ -f "$RUNTIME_DIR/seed.json" ]]; then
+      RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+      CP=$(java_cp)
+      BANK_DB_URL="jdbc:postgresql://127.0.0.1:$BANK_DB_PORT/bank" BANK_DB_USER="$BANK_DB_USER" BANK_DB_PASSWORD="$BANK_DB_PASSWORD" \
+        java -cp "$CP" bank.integration.WriterFenceService status "$RUN_ID" || true
+    fi
+    ;;
+
+  logs)
+    load_env
+    stack logs "$@"
+    ;;
+
+  sql)
+    load_env
+    sql_exec "$@"
+    ;;
+
+  fence)
+    load_env
+    REASON=${1:-operator-manual-fence}
+    RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+    CP=$(java_cp)
+    BANK_DB_URL="jdbc:postgresql://127.0.0.1:$BANK_DB_PORT/bank" BANK_DB_USER="$BANK_DB_USER" BANK_DB_PASSWORD="$BANK_DB_PASSWORD" \
+      java -cp "$CP" bank.integration.WriterFenceService fence "$RUN_ID" "$REASON"
+    ;;
+
+  upgrade|rollback)
+    load_env
+    TARGET_IMAGE=${1:?Usage: bank-ops NAME upgrade|rollback IMAGE_REF [WRITER_ID]}
+    NEW_WRITER=${2:-"${NAME}-writer-$(date -u +%Y%m%d%H%M%S)"}
+    RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+    CP=$(java_cp)
+    BANK_DB_URL="jdbc:postgresql://127.0.0.1:$BANK_DB_PORT/bank" BANK_DB_USER="$BANK_DB_USER" BANK_DB_PASSWORD="$BANK_DB_PASSWORD" \
+      java -cp "$CP" bank.integration.WriterFenceService drain "$RUN_ID" "$ACTION" >/dev/null
+    stack stop bank || true
+    while IFS= read -r cname; do
+      [[ -n "$cname" ]] && "${CONTAINER_CLI[@]}" rm -f "$cname" >/dev/null 2>&1 || true
+    done < <("${CONTAINER_CLI[@]}" ps -a --format '{{.Names}}' | grep -E "^${PROJECT}[_-]bank([_-][0-9]+)?$" || true)
+    set_env_var BANK_SERVER_IMAGE "$TARGET_IMAGE"
+    set_env_var BANK_WRITER_ID "$NEW_WRITER"
+    load_env
+    stack up -d --no-deps bank
+    wait_bank_ready
+    echo "${ACTION^^} OK image=$TARGET_IMAGE writer=$NEW_WRITER"
+    ;;
+
+  backup)
+    load_env
+    BACKUP_ID=${1:-"bk-$(date -u +%Y%m%dT%H%M%SZ)"}
+    BDIR="$BACKUPS_DIR/$BACKUP_ID"
+    mkdir -p "$BDIR"
+    RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+    CP=$(java_cp)
+    BANK_DB_URL="jdbc:postgresql://127.0.0.1:$BANK_DB_PORT/bank" BANK_DB_USER="$BANK_DB_USER" BANK_DB_PASSWORD="$BANK_DB_PASSWORD" \
+      java -cp "$CP" bank.integration.WriterFenceService manifest "$RUN_ID" "$BACKUP_ID" > "$BDIR/operational-manifest.json"
+    wait_wal_archived
+    db_exec pg_basebackup -U bank_owner -D - -Ft -X none > "$BDIR/base.tar"
+    wait_wal_archived
+    db_exec tar -C /var/lib/postgresql/wal_archive -cf - . > "$BDIR/wal.tar"
+    python3 - "$BDIR" "$BACKUP_ID" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+bdir = Path(sys.argv[1])
+def h(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+meta = {
+    "backupId": sys.argv[2],
+    "baseTarSha256": h(bdir / "base.tar"),
+    "walTarSha256": h(bdir / "wal.tar"),
+    "baseTarBytes": (bdir / "base.tar").stat().st_size,
+    "walTarBytes": (bdir / "wal.tar").stat().st_size,
+}
+(bdir / "backup-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(meta))
+PY
+    ;;
+
+  restore-isolated)
+    load_env
+    BACKUP_ID=${1:?Usage: bank-ops NAME restore-isolated BACKUP_ID TARGET_NAME [--replay-latest-wal]}
+    TARGET=${2:?Usage: bank-ops NAME restore-isolated BACKUP_ID TARGET_NAME [--replay-latest-wal]}
+    shift 2
+    REPLAY_LATEST=false
+    if [[ "${1:-}" == "--replay-latest-wal" ]]; then REPLAY_LATEST=true; fi
+    BDIR="$BACKUPS_DIR/$BACKUP_ID"
+    [[ -f "$BDIR/base.tar" && -f "$BDIR/wal.tar" ]] || { echo "Missing backup $BACKUP_ID under $BDIR" >&2; exit 2; }
+    RNAME="egsim_restore_${NAME}_${TARGET}"
+    RPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    PG_IMG="docker.io/library/postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2"
+
+    "${CONTAINER_CLI[@]}" rm -f "$RNAME" >/dev/null 2>&1 || true
+    "${CONTAINER_CLI[@]}" run -d --name "$RNAME" -p "127.0.0.1:$RPORT:5432" \
+      --entrypoint /bin/sh "$PG_IMG" -c "trap 'exit 0' TERM INT; while true; do sleep 1; done" >/dev/null
+    "${CONTAINER_CLI[@]}" exec -i "$RNAME" sh -c "rm -rf /var/lib/postgresql/data/* /var/lib/postgresql/wal_restore && mkdir -p /var/lib/postgresql/data /var/lib/postgresql/wal_restore"
+    "${CONTAINER_CLI[@]}" exec -i "$RNAME" tar -xf - -C /var/lib/postgresql/data < "$BDIR/base.tar"
+    if [[ "$REPLAY_LATEST" == true ]]; then
+      wait_wal_archived
+      WAL_TMP=$(mktemp "$BDIR/wal-latest-XXXXXX.tar")
+      db_exec tar -C /var/lib/postgresql/wal_archive -cf - . > "$WAL_TMP"
+      "${CONTAINER_CLI[@]}" exec -i "$RNAME" tar -xf - -C /var/lib/postgresql/wal_restore < "$WAL_TMP"
+      rm -f "$WAL_TMP"
+    else
+      "${CONTAINER_CLI[@]}" exec -i "$RNAME" tar -xf - -C /var/lib/postgresql/wal_restore < "$BDIR/wal.tar"
+    fi
+    "${CONTAINER_CLI[@]}" exec -i "$RNAME" sh -c '
+      rm -f /var/lib/postgresql/data/postmaster.pid /var/lib/postgresql/data/standby.signal
+      touch /var/lib/postgresql/data/recovery.signal
+      {
+        echo "restore_command = '\''cp /var/lib/postgresql/wal_restore/%f %p'\''"
+        echo "archive_mode = '\''off'\''"
+        echo "recovery_target_action = '\''promote'\''"
+        echo "max_connections = 300"
+        echo "max_wal_senders = 10"
+        echo "shared_buffers = '\''256MB'\''"
+        echo "port = 5432"
+        echo "listen_addresses = '\''*'\''"
+      } >> /var/lib/postgresql/data/postgresql.auto.conf
+      chown -R postgres:postgres /var/lib/postgresql/data /var/lib/postgresql/wal_restore
+      chmod 700 /var/lib/postgresql/data /var/lib/postgresql/wal_restore
+    '
+    "${CONTAINER_CLI[@]}" exec -d "$RNAME" su -s /bin/sh postgres -c "postgres -D /var/lib/postgresql/data >/var/lib/postgresql/pitr.log 2>&1"
+
+    for ((i=0; i<60; i++)); do
+      in_rec=$("${CONTAINER_CLI[@]}" exec "$RNAME" psql -U bank_owner -d bank -tAc "SELECT pg_is_in_recovery()" 2>/dev/null || echo "wait")
+      if [[ "$in_rec" == "f" ]]; then
+        break
+      fi
+      sleep 0.5
+    done
+    in_rec=$("${CONTAINER_CLI[@]}" exec "$RNAME" psql -U bank_owner -d bank -tAc "SELECT pg_is_in_recovery()" 2>/dev/null || echo "err")
+    if [[ "$in_rec" != "f" ]]; then
+      echo "Isolated PITR restore did not promote cleanly (state=$in_rec)" >&2
+      "${CONTAINER_CLI[@]}" exec "$RNAME" tail -n 50 /var/lib/postgresql/pitr.log >&2 || true
+      exit 1
+    fi
+    python3 "$ROOT_DIR/deploy/local/migrate.py" | "${CONTAINER_CLI[@]}" exec -i "$RNAME" psql -X -v ON_ERROR_STOP=1 -qAt -U bank_owner -d bank
+    echo "RESTORE_ISOLATED_OK container=$RNAME dbPort=$RPORT recoveryPromoted=true"
+    ;;
+
+  load)
+    load_env
+    MANIFEST="$RUNTIME_DIR/scale-manifest.json"
+    [[ -f "$MANIFEST" ]] || { echo "Missing scale-manifest.json (init with --scale small|smoke first)" >&2; exit 2; }
+    exec go run ./benchmarks/cmd/bankload \
+      --base-url "http://127.0.0.1:$BANK_HTTP_PORT" \
+      --issuer "http://127.0.0.1:$BANK_ID_PORT/realms/bank-sim" \
+      --manifest "$MANIFEST" \
+      "$@"
+    ;;
+
+  reconcile)
+    load_env
+    CP=$(java_cp)
+    RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runId"])' "$RUNTIME_DIR/seed.json")
+    exec python3 "$ROOT_DIR/acceptance/R1/reconcile_r1.py" \
+      --db-host 127.0.0.1 --db-port "$BANK_DB_PORT" --db-name bank --db-user "$BANK_DB_USER" \
+      --env-file "$STATE_DIR/private.env" --run-id "$RUN_ID" "$@"
+    ;;
+
+  destroy)
+    CONFIRM=${1:-}
+    [[ "$CONFIRM" = "$PROJECT" ]] || { echo "Confirm permanent destroy by repeating $PROJECT" >&2; exit 2; }
+    if [[ -f "$STATE_DIR/private.env" ]]; then
+      load_env
+      stack down -v || true
+    fi
+    rm -rf -- "$STATE_DIR"
+    echo "Destroyed private bank workspace $PROJECT"
+    ;;
+
+  *)
+    echo "Unknown action: $ACTION" >&2
+    exit 2
+    ;;
+esac

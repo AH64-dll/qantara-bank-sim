@@ -1,0 +1,73 @@
+{
+  "title": "Qantara Institutional Bank — R1 Operations & SLOs (SIMULATION)",
+  "uid": "qantara-bank-r1",
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": ["simulation", "org-1", "r1"],
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Throughput (req/s by route)",
+      "type": "timeseries",
+      "targets": [{ "expr": "sum by (route) (rate(bank_http_requests_total[1m]))" }]
+    },
+    {
+      "id": 2,
+      "title": "Technical Failure Rate (< 0.1% SLO)",
+      "type": "stat",
+      "targets": [{ "expr": "sum(rate(bank_http_technical_errors_total[5m])) / clamp_min(sum(rate(bank_http_requests_total[5m])), 0.001)" }]
+    },
+    {
+      "id": 3,
+      "title": "HTTP p50 / p95 / p99 Latency (s)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(bank_http_request_duration_seconds_bucket[1m])) by (le))" },
+        { "expr": "histogram_quantile(0.95, sum(rate(bank_http_request_duration_seconds_bucket[1m])) by (le))" },
+        { "expr": "histogram_quantile(0.99, sum(rate(bank_http_request_duration_seconds_bucket[1m])) by (le))" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Expected Business Declines vs Technical Errors",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (code) (rate(bank_business_declines_total[1m]))" },
+        { "expr": "rate(bank_http_technical_errors_total[1m])" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "DB Connection Pool Utilization",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "bank_db_pool_active" },
+        { "expr": "bank_db_pool_idle" },
+        { "expr": "bank_db_pool_max" },
+        { "expr": "bank_db_pool_borrow_timeouts_total" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Live SSE Connections & <= 2.0s Compliance",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "bank_sse_active_connections" },
+        { "expr": "bank_sse_events_delivered_total" },
+        { "expr": "sum(rate(bank_sse_delivery_latency_seconds_bucket{le=\"2.0\"}[5m])) / clamp_min(sum(rate(bank_sse_delivery_latency_seconds_count[5m])), 0.001)" }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Single-Writer Fencing & Outbox Seq",
+      "type": "stat",
+      "targets": [
+        { "expr": "bank_writer_lease_active" },
+        { "expr": "bank_writer_fencing_token" },
+        { "expr": "bank_writer_fenced_rejections_total" },
+        { "expr": "bank_outbox_latest_seq" }
+      ]
+    }
+  ]
+}

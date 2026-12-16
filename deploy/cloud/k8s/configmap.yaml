@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bank-sim-config
+  namespace: qantara-bank-sim
+data:
+  PAYMENT_ADAPTER: "simulated"
+  MESSAGE_ADAPTER: "simulated"
+  BANK_CONTAINER_MODE: "true"
+  BANK_BIND_HOST: "0.0.0.0"
+  BANK_HTTP_PORT: "8080"
+  BANK_ENV_LABEL: "SIM-CLOUD-STAGE"
+  BANK_PROFILE: "cloud"
+  BANK_WRITER_FENCING: "true"
+  BANK_WRITER_LEASE_TTL_SECONDS: "30"
+  BANK_DB_POOL_MAX: "64"
+  BANK_DB_POOL_MIN_IDLE: "8"
+  BANK_DB_POOL_BORROW_TIMEOUT_MS: "5000"
+  BANK_DB_STATEMENT_TIMEOUT_MS: "30000"
+  BANK_PUBLIC_ORIGIN: "https://sim-staging.internal.invalid"
+  BANK_ISSUER: "https://sim-id.internal.invalid/realms/bank-sim"
+  BANK_ISSUER_INTERNAL: "http://keycloak.qantara-bank-sim.svc:8080/realms/bank-sim"

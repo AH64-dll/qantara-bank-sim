@@ -1,0 +1,48 @@
+groups:
+  - name: qantara-bank-r1-slos
+    rules:
+      - alert: BankTechnicalErrorRateHigh
+        expr: |
+          (sum(rate(bank_http_technical_errors_total[5m])) / clamp_min(sum(rate(bank_http_requests_total[5m])), 0.001)) > 0.001
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Technical 5xx error rate exceeds 0.1% SCALE.md SLO
+      - alert: BankSseDeliverySlow
+        expr: |
+          (sum(rate(bank_sse_delivery_latency_seconds_bucket{le="2.0"}[5m])) / clamp_min(sum(rate(bank_sse_delivery_latency_seconds_count[5m])), 0.001)) < 0.95
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: SSE delivery within 2.0s fell below 95% target
+      - alert: BankDbPoolExhaustion
+        expr: increase(bank_db_pool_borrow_timeouts_total[5m]) > 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Database connection pool borrow timeouts observed
+      - alert: BankWriterLeaseLost
+        expr: bank_writer_lease_active == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Active writer lease lost or fenced
+      - alert: BankWriterFencedRejections
+        expr: increase(bank_writer_fenced_rejections_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Stale writer requests rejected by fencing guard
+      - alert: BankHighHttpLatencyP99
+        expr: |
+          histogram_quantile(0.99, sum(rate(bank_http_request_duration_seconds_bucket[5m])) by (le)) > 1.0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Overall p99 HTTP latency exceeded 1.0s

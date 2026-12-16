@@ -60,9 +60,9 @@ def assert_loopback(issuer: str) -> tuple[str, str]:
 
 def read_admin_password(env_file: Path) -> str:
     for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("LOCAL_ID_PASSWORD="):
+        if line.startswith(("LOCAL_ID_PASSWORD=", "BANK_ID_PASSWORD=")):
             return line.split("=", 1)[1].strip()
-    sys.exit(f"LOCAL_ID_PASSWORD not found in {env_file}")
+    sys.exit(f"LOCAL_ID_PASSWORD or BANK_ID_PASSWORD not found in {env_file}")
 
 
 def http_json(

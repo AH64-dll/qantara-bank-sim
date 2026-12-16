@@ -1,0 +1,16 @@
+[Unit]
+Description=Qantara Simulated Institutional Bank (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/qantara-bank
+Environment=PAYMENT_ADAPTER=simulated
+Environment=MESSAGE_ADAPTER=simulated
+ExecStart=/opt/qantara-bank/deploy/private/bank-ops %i up
+ExecStop=/opt/qantara-bank/deploy/private/bank-ops %i down
+
+[Install]
+WantedBy=multi-user.target

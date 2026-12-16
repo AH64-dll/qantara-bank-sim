@@ -1,0 +1,28 @@
+ARG BASE_IMAGE=quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007
+FROM ${BASE_IMAGE}
+
+COPY --chown=1000:0 libs /app/libs
+COPY --chown=1000:0 static /app/static
+COPY --chown=1000:0 config /app/config
+
+WORKDIR /app
+
+ENV BANK_CONTAINER_MODE=true \
+    BANK_BIND_HOST=0.0.0.0 \
+    BANK_HTTP_PORT=8080 \
+    BANK_WEB_APPS_DIR=/app/static/web \
+    BANK_DESKTOP_DIR=/app/static/desktop \
+    BANK_KIOSK_DIR=/app/static/kiosk \
+    BANK_MOBILE_DIR=/app/static/mobile \
+    BANK_OVERSIGHT_DIR=/app/static/oversight \
+    BANK_CONTROLLER_DIR=/app/static/controller \
+    BANK_OBSERVABILITY_DIR=/app/static/observability
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=10s --timeout=4s --retries=6 --start-period=15s \
+    CMD ["java", "-cp", "/app/libs/*", "bank.bootstrap.InstitutionalServer", "--health-check", "http://127.0.0.1:8080/health"]
+
+USER 1000
+
+ENTRYPOINT ["java", "-XX:+UseG1GC", "-XX:MaxRAMPercentage=75.0", "-cp", "/app/libs/*", "bank.bootstrap.InstitutionalServer"]

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ROOT_DIR="$PWD"
+
+export JAVA_HOME=${JAVA_HOME:-"$HOME/tools/jdk-21.0.12+8"}
+export PATH="$JAVA_HOME/bin:$PATH"
+
+TAG="r1"
+BUILD_CLIENTS=false
+OUT_JSON=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --tag) TAG="$2"; shift 2 ;;
+    --ensure-clients) BUILD_CLIENTS=true; shift ;;
+    --out-json) OUT_JSON="$2"; shift 2 ;;
+    *) echo "Usage: deploy/private/build-image.sh [--tag r1] [--ensure-clients] [--out-json file.json]" >&2; exit 2 ;;
+  esac
+done
+
+IMAGE_REF="localhost/qantara-bank-server:$TAG"
+
+./gradlew -q jar
+CP=$(./gradlew -q printRuntimeClasspath)
+
+CLIENT_DIRS=(
+  clients/web/apps:web
+  clients/desktop:desktop
+  clients/kiosk:kiosk
+  clients/mobile/web-preview:mobile
+  clients/oversight:oversight
+  clients/controller:controller
+)
+
+for spec in "${CLIENT_DIRS[@]}"; do
+  pkg="${spec%%:*}"
+  if [[ "$BUILD_CLIENTS" == true || ! -d "$ROOT_DIR/$pkg/dist" ]]; then
+    pushd "$ROOT_DIR/$pkg" >/dev/null
+    if [[ ! -d node_modules ]]; then
+      npm ci --ignore-scripts --no-audit --no-fund --offline
+    fi
+    npm run build
+    popd >/dev/null
+  fi
+done
+
+STAGE=$(mktemp -d /tmp/qantara-bank-image-XXXXXX)
+trap 'rm -rf -- "$STAGE"' EXIT
+mkdir -p "$STAGE/libs" "$STAGE/static/observability" "$STAGE/config"
+
+cp "$ROOT_DIR"/build/libs/bank-simulation-*.jar "$STAGE/libs/"
+IFS=':' read -r -a CP_ITEMS <<< "$CP"
+for item in "${CP_ITEMS[@]}"; do
+  if [[ -f "$item" && "$item" == *.jar ]]; then
+    cp "$item" "$STAGE/libs/"
+  fi
+done
+
+for spec in "${CLIENT_DIRS[@]}"; do
+  pkg="${spec%%:*}"
+  mount_name="${spec##*:}"
+  mkdir -p "$STAGE/static/$mount_name"
+  cp -a "$ROOT_DIR/$pkg/dist/." "$STAGE/static/$mount_name/"
+done
+cp -a "$ROOT_DIR/observability/dashboard/." "$STAGE/static/observability/"
+cp "$ROOT_DIR/deploy/config/profile.schema.json" "$STAGE/config/"
+
+if command -v podman >/dev/null 2>&1; then
+  podman build --format docker --pull=never -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
+  IMG_ID=$(podman image inspect "$IMAGE_REF" --format '{{.Id}}')
+  IMG_USER=$(podman image inspect "$IMAGE_REF" --format '{{.Config.User}}')
+elif command -v docker >/dev/null 2>&1; then
+  docker build --pull=false -f "$ROOT_DIR/deploy/private/Containerfile" -t "$IMAGE_REF" "$STAGE" >/dev/null
+  IMG_ID=$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')
+  IMG_USER=$(docker image inspect "$IMAGE_REF" --format '{{.Config.User}}')
+else
+  echo "UNAVAILABLE: neither podman nor docker found" >&2
+  exit 2
+fi
+
+if [[ "$IMG_USER" != "1000" ]]; then
+  echo "Image must run as non-root user 1000, found $IMG_USER" >&2
+  exit 1
+fi
+
+if [[ -n "$OUT_JSON" ]]; then
+  python3 - "$IMAGE_REF" "$IMG_ID" "$IMG_USER" "$OUT_JSON" <<'PY'
+import json, sys
+from pathlib import Path
+Path(sys.argv[4]).write_text(json.dumps({
+    "imageRef": sys.argv[1],
+    "imageId": sys.argv[2],
+    "user": sys.argv[3],
+    "simulation": True,
+}, indent=2) + "\n", encoding="utf-8")
+PY
+fi
+
+echo "QANTARA_IMAGE_BUILT tag=$IMAGE_REF id=$IMG_ID user=$IMG_USER"

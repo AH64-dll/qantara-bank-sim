@@ -1,0 +1,11 @@
+{
+  "profileName": "small",
+  "source": "SCALE.md",
+  "branches": 5,
+  "customers": 10000,
+  "employees": 200,
+  "concurrentSessions": 100,
+  "commandsPerSecond": 25,
+  "activeKeycloakCustomers": 90,
+  "activeKeycloakTellers": 10
+}

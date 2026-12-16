@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: qantara-bank-sim
+  labels:
+    simulation: "true"
+    policy: ORG-1
+    chart: EGP-1

@@ -1,0 +1,80 @@
+services:
+  db:
+    image: docker.io/library/postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /var/lib/postgresql/wal_archive && \
+        chown -R postgres:postgres /var/lib/postgresql/wal_archive && \
+        chmod 700 /var/lib/postgresql/wal_archive && \
+        exec docker-entrypoint.sh postgres \
+          -c wal_level=replica \
+          -c archive_mode=on \
+          -c "archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f" \
+          -c archive_timeout=30 \
+          -c max_wal_senders=10 \
+          -c max_connections=300 \
+          -c shared_buffers=256MB \
+          -c synchronous_commit=on
+    environment:
+      POSTGRES_DB: bank
+      POSTGRES_USER: bank_owner
+      POSTGRES_PASSWORD: ${BANK_DB_PASSWORD:?required}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    ports:
+      - "127.0.0.1:${BANK_DB_PORT}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - wal_archive:/var/lib/postgresql/wal_archive
+  identity:
+    image: quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: local-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${BANK_ID_PASSWORD:?required}
+      KC_HOSTNAME: http://127.0.0.1:${BANK_ID_PORT}
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m"
+    ports:
+      - "127.0.0.1:${BANK_ID_PORT}:8080"
+    volumes:
+      - identity:/opt/keycloak/data
+      - ../local/bank-realm.json:/opt/keycloak/data/import/bank-sim-realm.json:ro,z
+  bank:
+    image: ${BANK_SERVER_IMAGE:-localhost/qantara-bank-server:r1}
+    depends_on:
+      - db
+      - identity
+    environment:
+      PAYMENT_ADAPTER: simulated
+      MESSAGE_ADAPTER: simulated
+      BANK_CONTAINER_MODE: "true"
+      BANK_BIND_HOST: "0.0.0.0"
+      BANK_HTTP_PORT: "8080"
+      BANK_PUBLIC_ORIGIN: "http://127.0.0.1:${BANK_HTTP_PORT}"
+      BANK_DB_URL: "jdbc:postgresql://db:5432/bank"
+      BANK_DB_USER: "bank_owner"
+      BANK_DB_PASSWORD: ${BANK_DB_PASSWORD:?required}
+      BANK_ISSUER: "http://127.0.0.1:${BANK_ID_PORT}/realms/bank-sim"
+      BANK_ISSUER_INTERNAL: "http://identity:8080/realms/bank-sim"
+      BANK_ENV_LABEL: ${BANK_ENV_LABEL:-SIM-CAIRO-01}
+      BANK_PROFILE: ${BANK_PROFILE:-private}
+      BANK_WRITER_ID: ${BANK_WRITER_ID:-bank-writer-1}
+      BANK_WRITER_FENCING: ${BANK_WRITER_FENCING:-true}
+      BANK_WRITER_LEASE_TTL_SECONDS: ${BANK_WRITER_LEASE_TTL_SECONDS:-30}
+      BANK_CLOSE_PAUSE_AFTER_ROLL: ${BANK_CLOSE_PAUSE_AFTER_ROLL:-false}
+      BANK_DB_POOL_MAX: ${BANK_DB_POOL_MAX:-48}
+      BANK_DB_POOL_MIN_IDLE: ${BANK_DB_POOL_MIN_IDLE:-4}
+      BANK_DB_POOL_BORROW_TIMEOUT_MS: ${BANK_DB_POOL_BORROW_TIMEOUT_MS:-5000}
+      BANK_DB_STATEMENT_TIMEOUT_MS: ${BANK_DB_STATEMENT_TIMEOUT_MS:-30000}
+      BANK_KEY_DIR: /run/bank/keys
+      BANK_I2_USERS_FILE: /run/bank/users.json
+      BANK_I2_SEED_FILE: /run/bank/seed.json
+    ports:
+      - "127.0.0.1:${BANK_HTTP_PORT}:8080"
+    volumes:
+      - ${BANK_RUNTIME_DIR:?required}:/run/bank:ro,z
+volumes:
+  pgdata: {}
+  wal_archive: {}
+  identity: {}

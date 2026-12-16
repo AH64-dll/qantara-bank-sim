@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "qantara.deploy.v1",
+  "profile": "cloud",
+  "environmentLabel": "SIM-CLOUD-STAGE",
+  "policy": "ORG-1",
+  "chart": "EGP-1",
+  "calendar": "Africa/Cairo",
+  "adapters": {
+    "payment": "simulated",
+    "message": "simulated",
+    "externalUrlForbidden": true
+  },
+  "imageDigests": {
+    "postgres": "docker.io/library/postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2",
+    "keycloak": "quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007",
+    "bankServer": "registry.simulation.invalid/qantara/qantara-bank-server:r1"
+  },
+  "database": {
+    "walLevel": "replica",
+    "walArchiving": true,
+    "synchronousCommit": "on",
+    "maxConnections": 500
+  },
+  "pool": {
+    "maxSize": 64,
+    "minIdle": 8,
+    "borrowTimeoutMs": 5000,
+    "statementTimeoutMs": 30000
+  },
+  "writer": {
+    "singleWriterFencing": true,
+    "leaseTtlSeconds": 30
+  },
+  "recoveryObjectives": {
+    "rpoLostCommittedTx": 0,
+    "rtoSecondsMax": 120
+  },
+  "scaleTarget": {
+    "profileName": "medium",
+    "branches": 50,
+    "customers": 500000,
+    "employees": 2000,
+    "concurrentSessions": 2000,
+    "commandsPerSecond": 250
+  },
+  "governance": {
+    "owner": "platform-cloud-sim-lead",
+    "budgetUsdMax": 500,
+    "expiresUtc": "2027-01-01T00:00:00Z",
+    "cleanupProcedure": "terraform destroy -var-file=stage.tfvars && kubectl delete ns qantara-bank-sim",
+    "publicAccessApproved": false
+  }
+}

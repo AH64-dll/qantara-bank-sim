@@ -7,6 +7,8 @@ import bank.accounting.Book;
 import bank.accounts.AccountException;
 import bank.contracts.*;
 import bank.integration.CommandStore;
+import bank.integration.PooledDataSource;
+import bank.integration.WriterFenceService;
 import bank.payments.day.PaymentContext;
 import bank.payments.day.PaymentException;
 import bank.payments.day.PaymentModels.*;
@@ -29,7 +31,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +45,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Base64;
@@ -46,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -78,6 +86,7 @@ public final class InstitutionalServer implements AutoCloseable {
     private static final SecureRandom RNG = new SecureRandom();
     private static final String SESSION_COOKIE = "bank_session";
     private static final int MAX_BODY_BYTES = 2_097_152;
+    private static final ThreadLocal<String> LAST_DECLINE_CODE = new ThreadLocal<>();
 
     private static final Pattern P_PAYROLL_APPROVE = Pattern.compile("^/v1/payroll/([^/]+)/approvals$");
     private static final Pattern P_INSTRUCTION = Pattern.compile("^/v1/instructions/([^/]+)$");
@@ -98,6 +107,8 @@ public final class InstitutionalServer implements AutoCloseable {
     private record PendingOidc(String verifier, String clientId, String returnTo, Instant expiresAt) {}
 
     private final DataSource dataSource;
+    private final PooledDataSource pooledDataSource;
+    private final boolean ownsPool;
     private final AccessService access;
     private final PaymentService payments;
     private final ClockService clock;
@@ -106,12 +117,23 @@ public final class InstitutionalServer implements AutoCloseable {
     private final CloseOrchestrator closer;
     private final ActivityStreamService activity;
     private final InstitutionalOpsHandler opsHandler;
+    private final WriterFenceService writerFence;
+    private final MetricsRegistry metrics;
     private final Map<String, Path> staticMounts;
     private final HttpServer server;
     private final int port;
     private final String origin;
+    private final String envLabel;
+    private final String profileName;
+    private final String configuredWriterId;
+    private final boolean writerFencingEnabled;
+    private final long leaseTtlSeconds;
+    private final UUID initialRunId;
     private final Map<String, PendingOidc> oidcStates = new ConcurrentHashMap<>();
     private final Map<String, JsonNode> usersConfig;
+    private volatile UUID leasedRunId;
+    private volatile String activeWriterId;
+    private volatile long activeFencingToken;
     private volatile boolean running = true;
 
     public InstitutionalServer(
@@ -122,23 +144,85 @@ public final class InstitutionalServer implements AutoCloseable {
             Path usersFile,
             Path seedFile,
             int requestedPort) throws Exception {
+        this(dataSource, issuer, null, null, "127.0.0.1", "SIM-CAIRO-01", "local", null, false, 30L,
+                keyDir, staticMounts, usersFile, seedFile, requestedPort);
+    }
+
+    public InstitutionalServer(
+            DataSource dataSource,
+            String issuer,
+            String internalIssuer,
+            String publicOriginOverride,
+            String bindHost,
+            String envLabel,
+            String profileName,
+            String writerId,
+            boolean writerFencingEnabled,
+            long leaseTtlSeconds,
+            Path keyDir,
+            Map<String, Path> staticMounts,
+            Path usersFile,
+            Path seedFile,
+            int requestedPort) throws Exception {
         assertSimulatedOnlyEnvironment();
-        this.dataSource = dataSource;
-        this.access = new AccessService(dataSource::getConnection);
-        this.payments = new PaymentService(dataSource, access);
-        this.clock = new ClockService(dataSource);
-        this.keycloak = new KeycloakVerifier(issuer);
-        this.sessions = new SessionStore(dataSource);
+        String host = (bindHost == null || bindHost.isBlank()) ? "127.0.0.1" : bindHost.trim();
+        boolean containerMode = "true".equalsIgnoreCase(System.getenv().getOrDefault("BANK_CONTAINER_MODE", "false"));
+        if (!"127.0.0.1".equals(host) && !"localhost".equals(host) && !containerMode) {
+            throw new IllegalStateException("EG01: Non-loopback bind requires BANK_CONTAINER_MODE=true");
+        }
+        if (dataSource instanceof PooledDataSource existingPool) {
+            this.pooledDataSource = existingPool;
+            this.ownsPool = false;
+        } else {
+            this.pooledDataSource = new PooledDataSource(
+                    dataSource,
+                    envInt("BANK_DB_POOL_MAX", 48),
+                    envInt("BANK_DB_POOL_MIN_IDLE", 4),
+                    envInt("BANK_DB_POOL_BORROW_TIMEOUT_MS", 5000),
+                    envInt("BANK_DB_STATEMENT_TIMEOUT_MS", 30000));
+            this.ownsPool = true;
+        }
+        this.dataSource = this.pooledDataSource;
+        this.access = new AccessService(this.dataSource::getConnection);
+        this.payments = new PaymentService(this.dataSource, access);
+        this.clock = new ClockService(this.dataSource);
+        this.keycloak = new KeycloakVerifier(issuer, internalIssuer);
+        this.sessions = new SessionStore(this.dataSource);
         CloseSigner signer = CloseSigner.loadOrCreate(keyDir);
-        this.closer = new CloseOrchestrator(dataSource, access, clock, signer, false, 0L);
-        this.activity = new ActivityStreamService(dataSource, access, payments, clock);
+        boolean pauseClose = "true".equalsIgnoreCase(
+                System.getenv().getOrDefault("BANK_CLOSE_PAUSE_AFTER_ROLL", "false"));
+        this.closer = new CloseOrchestrator(this.dataSource, access, clock, signer, pauseClose, 0L);
+        this.activity = new ActivityStreamService(this.dataSource, access, payments, clock);
+        this.writerFence = new WriterFenceService(this.dataSource);
         this.staticMounts = staticMounts != null ? Map.copyOf(staticMounts) : Map.of();
         this.usersConfig = loadUsersConfig(usersFile);
-        this.opsHandler = new InstitutionalOpsHandler(dataSource, access, payments, clock, closer, seedFile);
+        this.opsHandler = new InstitutionalOpsHandler(this.dataSource, access, payments, clock, closer, seedFile);
+        this.envLabel = (envLabel == null || envLabel.isBlank()) ? "SIM-CAIRO-01" : envLabel.trim();
+        this.profileName = (profileName == null || profileName.isBlank()) ? "local" : profileName.trim();
+        this.configuredWriterId = (writerId == null || writerId.isBlank()) ? null : writerId.trim();
+        this.writerFencingEnabled = writerFencingEnabled;
+        this.leaseTtlSeconds = Math.max(6L, leaseTtlSeconds);
+        this.metrics = new MetricsRegistry(this.profileName, this.envLabel);
 
-        this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", requestedPort), 256);
+        UUID seedRun = null;
+        String envRun = System.getenv("BANK_RUN_ID");
+        if (envRun != null && !envRun.isBlank()) {
+            seedRun = UUID.fromString(envRun.trim());
+        } else if (seedFile != null && Files.isRegularFile(seedFile)) {
+            JsonNode tree = LENIENT_MAPPER.readTree(seedFile.toFile());
+            String r = tree.path("runId").asText("");
+            if (!r.isBlank()) seedRun = UUID.fromString(r);
+        }
+        this.initialRunId = seedRun;
+
+        this.server = HttpServer.create(new InetSocketAddress(host, requestedPort), 1024);
         this.port = server.getAddress().getPort();
-        this.origin = "http://127.0.0.1:" + this.port;
+        String defaultHost = ("0.0.0.0".equals(host) || "::".equals(host)) ? "127.0.0.1" : host;
+        if (publicOriginOverride != null && !publicOriginOverride.isBlank()) {
+            this.origin = publicOriginOverride.trim().replaceAll("/+$", "");
+        } else {
+            this.origin = "http://" + defaultHost + ":" + this.port;
+        }
         this.server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         this.server.createContext("/", this::dispatch);
     }
@@ -164,8 +248,54 @@ public final class InstitutionalServer implements AutoCloseable {
     }
 
     public void start() throws SQLException {
+        try {
+            pooledDataSource.warmUp();
+        } catch (SQLException ignored) {}
+        this.leasedRunId = resolveSingleRunId();
+        if (writerFencingEnabled && configuredWriterId != null && leasedRunId != null) {
+            WriterFenceService.Lease lease = writerFence.acquireOrPromote(
+                    leasedRunId, configuredWriterId, Duration.ofSeconds(leaseTtlSeconds), "server-start");
+            this.activeWriterId = lease.writerId();
+            this.activeFencingToken = lease.fencingToken();
+            metrics.setWriterLease(true, activeFencingToken);
+            long renewEveryMs = Math.max(2000L, (leaseTtlSeconds * 1000L) / 3L);
+            Thread.ofVirtual().name("writer-lease-heartbeat").start(() -> {
+                while (running) {
+                    try {
+                        Thread.sleep(renewEveryMs);
+                        if (!running) break;
+                        boolean ok = writerFence.renew(
+                                leasedRunId, activeWriterId, activeFencingToken, Duration.ofSeconds(leaseTtlSeconds));
+                        if (!ok) {
+                            metrics.setWriterLease(false, activeFencingToken);
+                        }
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    } catch (SQLException ignored) {
+                        metrics.setWriterLease(false, activeFencingToken);
+                    }
+                }
+            });
+        } else if (leasedRunId != null) {
+            writerFence.currentLease(leasedRunId)
+                    .ifPresent(l -> metrics.setWriterLease("ACTIVE".equals(l.state()), l.fencingToken()));
+        }
         closer.resumePendingJobs();
         server.start();
+    }
+
+    private UUID resolveSingleRunId() {
+        if (initialRunId != null) return initialRunId;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT id FROM integration.run ORDER BY created_at ASC LIMIT 2");
+             ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) return null;
+            UUID first = (UUID) rs.getObject(1);
+            return rs.next() ? null : first;
+        } catch (SQLException ignored) {
+            return null;
+        }
     }
 
     public int port() { return port; }
@@ -174,22 +304,52 @@ public final class InstitutionalServer implements AutoCloseable {
     @Override
     public void close() {
         running = false;
+        metrics.setWriterLease(false, activeFencingToken);
         server.stop(1);
         closer.close();
+        if (ownsPool) {
+            pooledDataSource.close();
+        }
     }
 
     private void dispatch(HttpExchange ex) throws IOException {
+        long startNs = System.nanoTime();
         UUID correlationId = UUID.randomUUID();
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getRawPath();
+        String routeGroup = MetricsRegistry.classifyRoute(path);
+        boolean isSse = "/v1/activity".equals(path) || "/api/v1/activity".equals(path);
         try {
             if ("/health".equals(path) && "GET".equals(method)) {
                 ObjectNode h = MAPPER.createObjectNode()
                         .put("status", "ok")
                         .put("simulation", true)
                         .put("policy", "ORG-1")
-                        .put("mode", "institutional-i2");
+                        .put("mode", "institutional-i2")
+                        .put("profile", profileName)
+                        .put("envLabel", envLabel)
+                        .put("fencingToken", activeFencingToken);
+                if (activeWriterId != null) h.put("writerId", activeWriterId);
                 sendJson(ex, 200, h);
+                return;
+            }
+            if ("/readyz".equals(path) && "GET".equals(method)) {
+                handleReadyz(ex);
+                return;
+            }
+            if ("/metrics".equals(path) && "GET".equals(method)) {
+                if (leasedRunId != null) {
+                    try (Connection conn = dataSource.getConnection()) {
+                        metrics.observeOutboxSeq(activity.latestSeqCached(conn, leasedRunId));
+                    } catch (SQLException ignored) {}
+                }
+                byte[] body = metrics.renderPrometheus(pooledDataSource.metrics()).getBytes(StandardCharsets.UTF_8);
+                Headers h = ex.getResponseHeaders();
+                h.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+                h.set("Cache-Control", "no-store");
+                h.set("X-Content-Type-Options", "nosniff");
+                ex.sendResponseHeaders(200, body.length);
+                ex.getResponseBody().write(body);
                 return;
             }
             if (path.startsWith("/api/v1/test/")) {
@@ -224,26 +384,47 @@ public final class InstitutionalServer implements AutoCloseable {
                         || normalized.startsWith("/v1/simulation/")
                         || P_INST_BY_CLIENT.matcher(normalized).matches()) {
                     SessionStore.AuthenticatedActor actor = authenticate(ex, isWriteMethod(method));
+                    if (isWriteMethod(method)) {
+                        writerFence.assertActiveWriter(actor.runId(), activeWriterId, activeFencingToken);
+                    }
                     opsHandler.handleRoute(ex, actor, method, normalized, correlationId);
+                    if (isWriteMethod(method)) {
+                        activity.invalidateHead(actor.runId());
+                    }
                     return;
                 }
                 path = normalized;
             }
             if (path.startsWith("/v1/")) {
                 SessionStore.AuthenticatedActor actor = authenticate(ex, isWriteMethod(method));
+                if (isWriteMethod(method)) {
+                    writerFence.assertActiveWriter(actor.runId(), activeWriterId, activeFencingToken);
+                }
                 if (opsHandler.canHandle(path)) {
                     opsHandler.handleRoute(ex, actor, method, path, correlationId);
-                    return;
+                } else {
+                    handleCoreApi(ex, actor, method, path, correlationId);
                 }
-                handleCoreApi(ex, actor, method, path, correlationId);
+                if (isWriteMethod(method) && !isSse) {
+                    activity.invalidateHead(actor.runId());
+                }
                 return;
             }
             handleStatic(ex, method, path);
+        } catch (WriterFenceService.WriterFencedException wfe) {
+            metrics.recordWriterFencedRejection();
+            metrics.setWriterLease(false, activeFencingToken);
+            sendBilingualError(ex, 503, "WRITER_FENCED", correlationId,
+                    "This writer instance has been fenced (" + wfe.getMessage() + "). Retry against active writer.",
+                    "تم عزل هذا الخادم الكاتب لحماية وحدة السجل المالي. أعد المحاولة مع الخادم النشط.");
         } catch (KeycloakVerifier.AuthException unauth) {
             sendBilingualError(ex, 401, "UNAUTHENTICATED", correlationId,
                     "Authentication required: " + unauth.getMessage(),
                     "مطلوب تسجيل الدخول للوصول إلى الخادم المؤسسي.");
         } catch (PaymentException pex) {
+            if (pex.code().httpStatus() >= 400 && pex.code().httpStatus() < 500) {
+                LAST_DECLINE_CODE.set(pex.code().name());
+            }
             sendJson(ex, pex.code().httpStatus(), pex.toApiError());
         } catch (AccountException aex) {
             int st = switch (aex.code()) {
@@ -328,25 +509,99 @@ public final class InstitutionalServer implements AutoCloseable {
             System.err.println("UNEXPECTED_ERR " + path + ": " + unexpected.getClass().getSimpleName() + ": " + unexpected.getMessage());
             sendBilingualError(ex, 500, "INTERNAL_ERROR", correlationId, "Internal server error", "خطأ داخلي في الخادم");
         } finally {
+            int code = ex.getResponseCode();
+            String declineCode = LAST_DECLINE_CODE.get();
+            LAST_DECLINE_CODE.remove();
+            if (code >= 400 && code < 500 && declineCode != null) {
+                metrics.recordBusinessDecline(declineCode);
+            } else if (code >= 400 && code < 500 && !"static".equals(routeGroup)) {
+                metrics.recordBusinessDecline("HTTP_" + code);
+            }
+            if (code > 0 && !isSse) {
+                metrics.recordHttp(routeGroup, method, code, System.nanoTime() - startNs);
+            }
             ex.close();
         }
+    }
+
+    private void handleReadyz(HttpExchange ex) throws IOException {
+        if (!running) {
+            sendJson(ex, 503, MAPPER.createObjectNode().put("ready", false).put("reason", "SHUTTING_DOWN"));
+            return;
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT 1");
+             ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) {
+                sendJson(ex, 503, MAPPER.createObjectNode().put("ready", false).put("reason", "DB_CHECK_FAILED"));
+                return;
+            }
+        } catch (SQLException exSql) {
+            sendJson(ex, 503, MAPPER.createObjectNode().put("ready", false).put("reason", "DB_UNREACHABLE"));
+            return;
+        }
+        if (writerFencingEnabled && activeWriterId != null && leasedRunId != null) {
+            try {
+                Optional<WriterFenceService.Lease> lease = writerFence.currentLease(leasedRunId);
+                if (lease.isEmpty() || !"ACTIVE".equals(lease.get().state())
+                        || !activeWriterId.equals(lease.get().writerId())
+                        || lease.get().fencingToken() != activeFencingToken
+                        || !lease.get().expiresAt().isAfter(Instant.now())) {
+                    metrics.setWriterLease(false, activeFencingToken);
+                    sendJson(ex, 503, MAPPER.createObjectNode()
+                            .put("ready", false)
+                            .put("reason", "WRITER_FENCED_OR_DRAINING")
+                            .put("writerId", activeWriterId)
+                            .put("fencingToken", activeFencingToken));
+                    return;
+                }
+            } catch (SQLException sqlEx) {
+                sendJson(ex, 503, MAPPER.createObjectNode().put("ready", false).put("reason", "LEASE_CHECK_FAILED"));
+                return;
+            }
+        }
+        PooledDataSource.PoolMetrics pm = pooledDataSource.metrics();
+        ObjectNode ok = MAPPER.createObjectNode()
+                .put("ready", true)
+                .put("simulation", true)
+                .put("profile", profileName)
+                .put("envLabel", envLabel)
+                .put("fencingToken", activeFencingToken)
+                .put("poolActive", pm.active())
+                .put("poolIdle", pm.idle())
+                .put("poolMax", pm.maxSize());
+        if (activeWriterId != null) ok.put("writerId", activeWriterId);
+        sendJson(ex, 200, ok);
     }
 
     private void handleBffLogin(HttpExchange ex, UUID correlationId) throws Exception {
         enforceCookieOrigin(ex);
         JsonNode body = readJsonTree(ex);
-        String rawAlias = body.path("actorId").asText(body.path("persona").asText(""));
-        String personaKey = mapPersonaAlias(rawAlias);
-        JsonNode creds = usersConfig.get(personaKey);
-        if (creds == null) {
-            sendBilingualError(ex, 401, "UNKNOWN_PERSONA", correlationId,
-                    "Unknown simulation persona: " + rawAlias,
-                    "هوية المحاكاة غير معروفة.");
-            return;
+        String directUser = body.path("username").asText("").trim();
+        String directPass = body.path("password").asText("");
+        String requestedClient = body.path("clientId").asText("bank-web").trim();
+        if (!Set.of("bank-web", "bank-ops", "bank-audit").contains(requestedClient)) {
+            requestedClient = "bank-web";
         }
-        String username = creds.path("username").asText("");
-        String password = creds.path("password").asText("");
-        KeycloakVerifier.VerifiedToken verified = keycloak.exchangePasswordGrant("bank-web", username, password);
+        String username;
+        String password;
+        if (!directUser.isEmpty() && !directPass.isEmpty()) {
+            username = directUser;
+            password = directPass;
+        } else {
+            String rawAlias = body.path("actorId").asText(body.path("persona").asText(""));
+            String personaKey = mapPersonaAlias(rawAlias);
+            JsonNode creds = usersConfig.get(personaKey);
+            if (creds == null) {
+                sendBilingualError(ex, 401, "UNKNOWN_PERSONA", correlationId,
+                        "Unknown simulation persona: " + rawAlias,
+                        "هوية المحاكاة غير معروفة.");
+                return;
+            }
+            username = creds.path("username").asText("");
+            password = creds.path("password").asText("");
+        }
+        KeycloakVerifier.VerifiedToken verified = keycloak.exchangePasswordGrant(requestedClient, username, password);
         SessionStore.AuthenticatedActor actor = sessions.resolveSubject(verified.subject(), verified.clientId());
         String sessionToken = sessions.createSession(actor, verified.expiresAt());
         ex.getResponseHeaders().add("Set-Cookie",
@@ -403,13 +658,15 @@ public final class InstitutionalServer implements AutoCloseable {
     private void handleAuth(HttpExchange ex, String method, String path, UUID correlationId) throws Exception {
         Map<String, String> query = parseQuery(ex.getRequestURI().getRawQuery());
         if ("/auth/login".equals(path) && "GET".equals(method)) {
+            Instant now = Instant.now();
+            oidcStates.entrySet().removeIf(e -> e.getValue().expiresAt().isBefore(now));
             String client = query.getOrDefault("client", "bank-web");
             String lang = "ar".equals(query.get("lang")) ? "ar" : "en";
             String returnTo = sanitizeReturnTo(query.getOrDefault("returnTo", "/?lang=" + lang));
             String state = randomUrlToken(24);
             String verifier = randomUrlToken(32);
             String challenge = base64UrlSha256(verifier);
-            oidcStates.put(state, new PendingOidc(verifier, client, returnTo, Instant.now().plusSeconds(300)));
+            oidcStates.put(state, new PendingOidc(verifier, client, returnTo, now.plusSeconds(300)));
             String authUrl = keycloak.buildAuthorizeUrl(client, origin + "/auth/callback", state, challenge, lang);
             ex.getResponseHeaders().set("Location", authUrl);
             ex.getResponseHeaders().set("Cache-Control", "no-store");
@@ -644,19 +901,40 @@ public final class InstitutionalServer implements AutoCloseable {
         h.set("X-Content-Type-Options", "nosniff");
         ex.sendResponseHeaders(200, 0);
 
+        String cookie = readCookie(ex.getRequestHeaders(), SESSION_COOKIE);
         OutputStream os = ex.getResponseBody();
+        metrics.sseOpened();
         try {
             long lastKeepalive = System.currentTimeMillis();
+            long lastAuthRecheck = System.currentTimeMillis();
             while (running) {
-                List<ActivityStreamService.ScopedEvent> batch = activity.pollAuthorized(actor, cursor, 50, correlationId);
-                for (ActivityStreamService.ScopedEvent ev : batch) {
-                    cursor = Math.max(cursor, ev.cursor());
+                long loopStartNs = System.nanoTime();
+                if (cookie != null && System.currentTimeMillis() - lastAuthRecheck >= 5000) {
+                    if (sessions.findSession(cookie).isEmpty()) {
+                        return;
+                    }
+                    lastAuthRecheck = System.currentTimeMillis();
+                }
+                long prevCursor = cursor;
+                ActivityStreamService.PollBatch batch = activity.pollAuthorizedWithCursor(actor, cursor, 100, correlationId);
+                for (ActivityStreamService.ScopedEvent ev : batch.events()) {
+                    metrics.observeOutboxSeq(ev.cursor());
                     String frame = "id: " + ev.cursor() + "\nevent: " + ev.eventType()
                             + "\ndata: " + ev.payloadJson() + "\n\n";
                     os.write(frame.getBytes(StandardCharsets.UTF_8));
+                    metrics.recordSseEvent((System.nanoTime() - loopStartNs) / 1_000_000_000.0);
+                }
+                cursor = Math.max(cursor, batch.nextCursor());
+                if (!batch.events().isEmpty()) {
                     os.flush();
                 }
-                if (once) return;
+                if (once) {
+                    if (cursor >= batch.headSeq() || cursor <= prevCursor) return;
+                    continue;
+                }
+                if (cursor < batch.headSeq() && cursor > prevCursor) {
+                    continue;
+                }
                 long nowMs = System.currentTimeMillis();
                 if (nowMs - lastKeepalive >= 5000) {
                     os.write(": keepalive\n\n".getBytes(StandardCharsets.UTF_8));
@@ -664,13 +942,16 @@ public final class InstitutionalServer implements AutoCloseable {
                     lastKeepalive = nowMs;
                 }
                 try {
-                    Thread.sleep(200);
+                    Thread.sleep(100);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
                 }
             }
-        } catch (IOException ignored) {}
+        } catch (IOException ignored) {
+        } finally {
+            metrics.sseClosed();
+        }
     }
 
     private void handleStatic(HttpExchange ex, String method, String path) throws IOException {
@@ -702,10 +983,93 @@ public final class InstitutionalServer implements AutoCloseable {
                 return;
             }
         }
-        byte[] msg = "Qantara Institutional I2 Server (SIMULATION)".getBytes(StandardCharsets.UTF_8);
-        ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-        ex.sendResponseHeaders(200, msg.length);
-        if ("GET".equals(method)) ex.getResponseBody().write(msg);
+        byte[] portal = buildPortalDirectoryHtml(envLabel, profileName).getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        ex.sendResponseHeaders(200, portal.length);
+        if ("GET".equals(method)) ex.getResponseBody().write(portal);
+    }
+
+    private static String buildPortalDirectoryHtml(String envLabel, String profileName) {
+        String safeEnv = escapeHtml(envLabel);
+        String safeProf = escapeHtml(profileName);
+        return """
+                <!DOCTYPE html>
+                <html lang="en" dir="ltr">
+                <head>
+                  <meta charset="utf-8">
+                  <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <title>Qantara Institutional Server (SIMULATION)</title>
+                  <style>
+                    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #f8fafc; }
+                    .sim-banner { background: #b45309; color: #fff; padding: 10px 20px; font-weight: 700; text-align: center; }
+                    main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 48px; }
+                    .header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+                    .lang-btn { background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; font-weight: 600; }
+                    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+                    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+                    .card h2 { margin: 0; font-size: 1.05rem; color: #38bdf8; }
+                    .card p { margin: 0; font-size: 0.92rem; color: #cbd5e1; }
+                    .card a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border-radius: 8px; background: #0284c7; color: #fff; text-decoration: none; font-weight: 600; margin-top: auto; }
+                    .card a:hover { background: #0369a1; }
+                    footer { margin-top: 28px; color: #94a3b8; font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+                    footer a { color: #38bdf8; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 8px; }
+                  </style>
+                </head>
+                <body>
+                  <div class="sim-banner" data-testid="portal-sim-banner">
+                    SIMULATION · __ENV__ · Profile: __PROF__ · ORG-1 · EGP-1 (No Real Money) · محاكاة مصرفية افتراضية
+                  </div>
+                  <main>
+                    <div class="header">
+                      <div>
+                        <h1 data-testid="portal-title" data-en="Qantara Institutional Bank — Simulation Portal" data-ar="بنك قنطرة المؤسسي — بوابة المحاكاة الشاملة">Qantara Institutional Bank — Simulation Portal</h1>
+                        <p data-en="10 integrated banking channels + live R1 observability connected to PostgreSQL and Keycloak." data-ar="عشر قنوات مصرفية متكاملة ولوحة مراقبة حية متصلة بقاعدة البيانات وخدمة الهوية.">10 integrated banking channels + live R1 observability connected to PostgreSQL and Keycloak.</p>
+                      </div>
+                      <button type="button" class="lang-btn" id="toggle-lang" data-testid="portal-lang-btn">العربية (AR)</button>
+                    </div>
+                    <section class="grid">
+                      <div class="card"><h2 data-en="Public Bank Website (W01/W02)" data-ar="الموقع العام للبنك">Public Bank Website (W01/W02)</h2><p data-en="Products, disclosures & onboarding applications" data-ar="المنتجات والإفصاحات وطلبات فتح الحساب">Products, disclosures &amp; onboarding applications</p><a href="/web/?app=public">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Personal Web & Mobile (R01–R07)" data-ar="الخدمات الشخصية ويب وموبايل">Personal Web &amp; Mobile (R01–R07)</h2><p data-en="CONV & ISL accounts, transfers, cards, complaints" data-ar="الحسابات التقليدية والإسلامية والتحويلات والبطاقات">CONV &amp; ISL accounts, transfers, cards, complaints</p><a href="/web/?app=personal">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Mobile Web Preview (390×844)" data-ar="واجهة الهاتف المحمول">Mobile Web Preview (390×844)</h2><p data-en="Retail & corporate mobile customer journeys" data-ar="تطبيق العميل والشركات للهاتف">Retail &amp; corporate mobile customer journeys</p><a href="/mobile/">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Corporate Banking (C01–C05)" data-ar="خدمات الشركات">Corporate Banking (C01–C05)</h2><p data-en="Dual-control payroll batches, mandates & approvals" data-ar="دفعات الرواتب والاعتماد الثنائي والتفويضات">Dual-control payroll batches, mandates &amp; approvals</p><a href="/web/?app=corporate">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Employee & Branch Desktop (E01–E17/B01)" data-ar="بوابة الموظفين والفرع">Employee &amp; Branch Desktop (E01–E17/B01)</h2><p data-en="Teller workstation, vault dual custody & treasury/risk" data-ar="محطة الصراف والخزينة والخزانة والمخاطر">Teller workstation, vault dual custody &amp; treasury/risk</p><a href="/desktop/">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="ATM & Self-Service Kiosk (K01/K02)" data-ar="محاكي الصراف الآلي">ATM &amp; Self-Service Kiosk (K01/K02)</h2><p data-en="PIN-free OIDC kiosk withdrawal & auto session wipe" data-ar="السحب الآلي ومسح الجلسة تلقائياً">PIN-free OIDC kiosk withdrawal &amp; auto session wipe</p><a href="/kiosk/">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Executive Dashboard & Tablet (X01)" data-ar="لوحة الإدارة التنفيذية">Executive Dashboard &amp; Tablet (X01)</h2><p data-en="CONV, ISL & Consolidated liquidity/solvency oversight" data-ar="متابعة السيولة والملاءة عبر الدفاتر">CONV, ISL &amp; Consolidated liquidity/solvency oversight</p><a href="/oversight/?mode=executive">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Regulatory Supervision (V01)" data-ar="الرقابة الإشرافية">Regulatory Supervision (V01)</h2><p data-en="Statement inspection, drilldown & bilingual PDFs" data-ar="فحص القوائم المالية والتتبع والتقارير">Statement inspection, drilldown &amp; bilingual PDFs</p><a href="/oversight/?mode=supervision">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Simulation Control Center (M01/M02)" data-ar="مركز التحكم في المحاكاة">Simulation Control Center (M01/M02)</h2><p data-en="Advance date, pause/resume worker & inject shocks" data-ar="تقديم التاريخ وإدارة الصدمات وإعادة التشغيل">Advance date, pause/resume worker &amp; inject shocks</p><a href="/controller/">Open / فتح</a></div>
+                      <div class="card"><h2 data-en="Live R1 Observability & SLOs" data-ar="المراقبة الحية ومؤشرات الأداء">Live R1 Observability &amp; SLOs</h2><p data-en="Live Prometheus metrics, latency, pool, SSE & fencing" data-ar="مؤشرات الأداء الحية وقواعد البيانات والبث">Live Prometheus metrics, latency, pool, SSE &amp; fencing</p><a href="/observability/">Open / فتح</a></div>
+                    </section>
+                    <footer>Health: <a href="/health" style="color:#38bdf8">/health</a> · Ready: <a href="/readyz" style="color:#38bdf8">/readyz</a> · Prometheus: <a href="/metrics" style="color:#38bdf8">/metrics</a></footer>
+                  </main>
+                  <script>
+                    (function () {
+                      var urlLang = new URLSearchParams(window.location.search).get("lang");
+                      var lang = urlLang === "ar" ? "ar" : "en";
+                      var btn = document.getElementById("toggle-lang");
+                      function apply() {
+                        document.documentElement.lang = lang === "ar" ? "ar-EG" : "en";
+                        document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+                        document.querySelectorAll("[data-en][data-ar]").forEach(function (el) {
+                          el.textContent = el.getAttribute(lang === "ar" ? "data-ar" : "data-en");
+                        });
+                        btn.textContent = lang === "ar" ? "English (EN)" : "العربية (AR)";
+                      }
+                      btn.addEventListener("click", function () {
+                        lang = lang === "ar" ? "en" : "ar";
+                        apply();
+                      });
+                      apply();
+                    })();
+                  </script>
+                </body>
+                </html>
+                """.replace("__ENV__", safeEnv).replace("__PROF__", safeProf);
+    }
+
+    private static String escapeHtml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
     private SessionStore.AuthenticatedActor authenticate(HttpExchange ex, boolean isWrite) throws SQLException {
@@ -805,6 +1169,9 @@ public final class InstitutionalServer implements AutoCloseable {
     static void sendBilingualError(
             HttpExchange ex, int status, String code, UUID correlationId, String msgEn, String msgAr)
             throws IOException {
+        if (status >= 400 && status < 500) {
+            LAST_DECLINE_CODE.set(code);
+        }
         ObjectNode root = MAPPER.createObjectNode();
         root.put("code", code);
         root.put("correlationId", correlationId.toString());
@@ -894,10 +1261,29 @@ public final class InstitutionalServer implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 2 && "--health-check".equals(args[0])) {
+            HttpClient hc = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+            HttpRequest req = HttpRequest.newBuilder(URI.create(args[1])).timeout(Duration.ofSeconds(3)).GET().build();
+            try {
+                HttpResponse<Void> resp = hc.send(req, HttpResponse.BodyHandlers.discarding());
+                System.exit(resp.statusCode() == 200 ? 0 : 1);
+            } catch (Exception ex) {
+                System.exit(1);
+            }
+            return;
+        }
         String dbUrl = requireEnv("BANK_DB_URL");
         String dbUser = requireEnv("BANK_DB_USER");
         String dbPassword = requireEnv("BANK_DB_PASSWORD");
         String issuer = requireEnv("BANK_ISSUER");
+        String internalIssuer = System.getenv("BANK_ISSUER_INTERNAL");
+        String publicOrigin = System.getenv("BANK_PUBLIC_ORIGIN");
+        String bindHost = System.getenv().getOrDefault("BANK_BIND_HOST", "127.0.0.1");
+        String envLabel = System.getenv().getOrDefault("BANK_ENV_LABEL", "SIM-CAIRO-01");
+        String profileName = System.getenv().getOrDefault("BANK_PROFILE", "local");
+        String writerId = System.getenv("BANK_WRITER_ID");
+        boolean fencing = "true".equalsIgnoreCase(System.getenv().getOrDefault("BANK_WRITER_FENCING", "false"));
+        long ttlSec = Long.parseLong(System.getenv().getOrDefault("BANK_WRITER_LEASE_TTL_SECONDS", "30"));
         Path keyDir = Path.of(System.getenv().getOrDefault("BANK_KEY_DIR", ".local/keys"));
         String usersEnv = System.getenv("BANK_I2_USERS_FILE");
         Path usersFile = (usersEnv != null && !usersEnv.isBlank()) ? Path.of(usersEnv) : null;
@@ -912,22 +1298,39 @@ public final class InstitutionalServer implements AutoCloseable {
         addMount(mounts, "/mobile", System.getenv().getOrDefault("BANK_MOBILE_DIR", "clients/mobile/web-preview/dist"));
         addMount(mounts, "/oversight", System.getenv().getOrDefault("BANK_OVERSIGHT_DIR", "clients/oversight/dist"));
         addMount(mounts, "/controller", System.getenv().getOrDefault("BANK_CONTROLLER_DIR", "clients/controller/dist"));
+        addMount(mounts, "/observability", System.getenv().getOrDefault("BANK_OBSERVABILITY_DIR", "observability/dashboard"));
 
-        PGSimpleDataSource ds = new PGSimpleDataSource();
-        ds.setURL(dbUrl);
-        ds.setUser(dbUser);
-        ds.setPassword(dbPassword);
+        PooledDataSource ds = PooledDataSource.forPostgres(
+                dbUrl,
+                dbUser,
+                dbPassword,
+                envInt("BANK_DB_POOL_MAX", 48),
+                envInt("BANK_DB_POOL_MIN_IDLE", 4),
+                envInt("BANK_DB_POOL_BORROW_TIMEOUT_MS", 5000),
+                envInt("BANK_DB_STATEMENT_TIMEOUT_MS", 30000));
 
-        InstitutionalServer server = new InstitutionalServer(ds, issuer, keyDir, mounts, usersFile, seedFile, port);
-        Runtime.getRuntime().addShutdownHook(new Thread(server::close));
+        InstitutionalServer server = new InstitutionalServer(
+                ds, issuer, internalIssuer, publicOrigin, bindHost, envLabel, profileName,
+                writerId, fencing, ttlSec, keyDir, mounts, usersFile, seedFile, port);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            server.close();
+            ds.close();
+        }));
         server.start();
         String portFile = System.getenv("BANK_PORT_FILE");
         if (portFile != null && !portFile.isBlank()) {
             Files.writeString(Path.of(portFile), server.port() + "\n", StandardCharsets.UTF_8);
         }
-        System.out.println("BANK_INSTITUTIONAL_SERVER_READY " + server.origin());
+        System.out.println("BANK_INSTITUTIONAL_SERVER_READY " + server.origin()
+                + " profile=" + profileName + " fencingToken=" + server.activeFencingToken);
         System.out.flush();
         Thread.sleep(Long.MAX_VALUE);
+    }
+
+    private static int envInt(String name, int def) {
+        String v = System.getenv(name);
+        if (v == null || v.isBlank()) return def;
+        return Integer.parseInt(v.trim());
     }
 
     private static void addMount(Map<String, Path> mounts, String prefix, String dir) {

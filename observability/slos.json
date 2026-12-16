@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "qantara.slos.v1",
+  "source": "SCALE.md",
+  "simulation": true,
+  "policy": "ORG-1",
+  "targets": {
+    "technicalFailureRateMax": 0.001,
+    "ssePairDeliveryWithin2sRatioMin": 0.95,
+    "sseDeliveryLatencyThresholdSeconds": 2.0,
+    "httpRequestLatencyP99WarningSeconds": 1.0,
+    "dbPoolBorrowTimeoutsMax": 0,
+    "writerFencedRejectionsExpectedOnSplitBrain": true,
+    "queueBacklogDrainMinutesMax": 15,
+    "rpoLostCommittedTransactions": 0
+  }
+}

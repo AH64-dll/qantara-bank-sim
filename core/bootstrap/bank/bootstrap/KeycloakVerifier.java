@@ -38,6 +38,7 @@ public final class KeycloakVerifier {
     }
 
     private final String issuer;
+    private final String internalIssuer;
     private final URI jwksUri;
     private final URI tokenUri;
     private final URI authUri;
@@ -46,16 +47,44 @@ public final class KeycloakVerifier {
     private volatile Instant lastRefresh = Instant.EPOCH;
 
     public KeycloakVerifier(String issuer) {
+        this(issuer, null);
+    }
+
+    public KeycloakVerifier(String issuer, String internalIssuer) {
         this.issuer = Objects.requireNonNull(issuer, "issuer").replaceAll("/+$", "");
         URI parsed = URI.create(this.issuer);
-        if (!"http".equals(parsed.getScheme())
-                || (!"127.0.0.1".equals(parsed.getHost()) && !"localhost".equals(parsed.getHost()))) {
-            throw new IllegalArgumentException("Refusing non-loopback OIDC issuer: " + issuer);
+        if (!"https".equals(parsed.getScheme())
+                && (!"http".equals(parsed.getScheme())
+                || (!"127.0.0.1".equals(parsed.getHost()) && !"localhost".equals(parsed.getHost())))) {
+            throw new IllegalArgumentException("Refusing insecure non-loopback OIDC issuer: " + issuer);
         }
-        this.jwksUri = URI.create(this.issuer + "/protocol/openid-connect/certs");
-        this.tokenUri = URI.create(this.issuer + "/protocol/openid-connect/token");
+        String backchannel = (internalIssuer != null && !internalIssuer.isBlank())
+                ? internalIssuer.replaceAll("/+$", "")
+                : this.issuer;
+        URI internalParsed = URI.create(backchannel);
+        if (!"https".equals(internalParsed.getScheme())
+                && (!"http".equals(internalParsed.getScheme()) || !isPermittedInternalHost(internalParsed.getHost()))) {
+            throw new IllegalArgumentException("Refusing unsafe internal OIDC issuer: " + backchannel);
+        }
+        this.internalIssuer = backchannel;
+        this.jwksUri = URI.create(this.internalIssuer + "/protocol/openid-connect/certs");
+        this.tokenUri = URI.create(this.internalIssuer + "/protocol/openid-connect/token");
         this.authUri = URI.create(this.issuer + "/protocol/openid-connect/auth");
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    private static boolean isPermittedInternalHost(String host) {
+        if (host == null || host.isBlank()) return false;
+        return "127.0.0.1".equals(host)
+                || "localhost".equals(host)
+                || "identity".equals(host)
+                || "keycloak".equals(host)
+                || host.endsWith(".local")
+                || host.endsWith(".internal")
+                || host.endsWith(".svc")
+                || host.startsWith("10.")
+                || host.startsWith("192.168.")
+                || host.matches("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*$");
     }
 
     public String issuer() { return issuer; }
@@ -171,6 +200,10 @@ public final class KeycloakVerifier {
             if (!issuer.equals(claims.path("iss").asText(""))) {
                 throw new AuthException("JWT issuer mismatch");
             }
+            String typ = claims.path("typ").asText("");
+            if (!typ.isBlank() && !"Bearer".equalsIgnoreCase(typ)) {
+                throw new AuthException("Invalid JWT token type");
+            }
             Instant now = Instant.now();
             long exp = claims.path("exp").asLong(0L);
             if (exp <= now.getEpochSecond()) {
@@ -216,6 +249,7 @@ public final class KeycloakVerifier {
                 throw new AuthException("Unable to load Keycloak JWKS");
             }
             JsonNode root = MAPPER.readTree(resp.body());
+            Map<String, PublicKey> fresh = new ConcurrentHashMap<>();
             for (JsonNode k : root.path("keys")) {
                 if (!"RSA".equals(k.path("kty").asText("")) || !"sig".equals(k.path("use").asText("sig"))) {
                     continue;
@@ -227,7 +261,11 @@ public final class KeycloakVerifier {
                 BigInteger mod = new BigInteger(1, Base64.getUrlDecoder().decode(n));
                 BigInteger exp = new BigInteger(1, Base64.getUrlDecoder().decode(e));
                 PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(mod, exp));
-                jwksCache.put(kid, pub);
+                fresh.put(kid, pub);
+            }
+            if (!fresh.isEmpty()) {
+                jwksCache.keySet().retainAll(fresh.keySet());
+                jwksCache.putAll(fresh);
             }
             lastRefresh = now;
         } catch (IOException | InterruptedException | GeneralSecurityException ex) {

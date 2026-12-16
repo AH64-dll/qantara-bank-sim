@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qantara-bank-loadgen
+  namespace: qantara-bank-sim
+  labels:
+    simulation: "true"
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: bankload
+          image: localhost/qantara-bank-loadgen:r1
+          args:
+            - --base-url=http://qantara-bank-server.qantara-bank-sim.svc
+            - --rate=250
+            - --duration=60m
+            - --concurrency=2000
+            - --hotspots
+          env:
+            - name: PAYMENT_ADAPTER
+              value: "simulated"
+            - name: MESSAGE_ADAPTER
+              value: "simulated"

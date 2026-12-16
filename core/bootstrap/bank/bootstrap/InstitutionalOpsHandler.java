@@ -1826,69 +1826,135 @@ final class InstitutionalOpsHandler {
         ArrayNode vaultReleasesNode = empOps.putArray("vaultReleases");
         root.putArray("activity");
 
+        record BffAccountRow(UUID id, String ref, String book, UUID branch) {}
+        List<BffAccountRow> candidateAccounts = new ArrayList<>();
+        Set<String> callerRoles;
+        boolean canSeeTills;
+        boolean canSeePayroll;
+        boolean canSeeStaffOps;
+        boolean canSeeAtm;
+
         PaymentContext rctx = PaymentContext.readOnly(actor.runId(), actor.actorId(), now.currentInstant());
         try (Connection conn = dataSource.getConnection()) {
-            Set<String> callerRoles = loadActivePersonRoles(conn, actor);
-            boolean canSeeTills = hasAnyRole(callerRoles, TILL_VIEW_ROLES);
-            boolean canSeePayroll = hasAnyRole(callerRoles, PAYROLL_VIEW_ROLES);
-            boolean canSeeStaffOps = hasAnyRole(callerRoles, STAFF_OVERSIGHT_ROLES);
-            boolean canSeeAtm = canSeeTills || callerRoles.contains("INDIVIDUAL_CUSTOMER");
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT id, reference, book, branch FROM accounts.account WHERE run = ? AND status = 'ACTIVE' ORDER BY reference")) {
-                ps.setObject(1, actor.runId());
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        String ref = rs.getString(2);
-                        try {
-                            Position pos = payments.getAccountPosition(rctx, ref);
-                            ObjectNode p = positions.putObject(ref);
-                            p.put("accountId", ref);
-                            p.put("uuid", rs.getObject(1).toString());
-                            p.put("labelEn", ref + " (" + rs.getString(3) + ")");
-                            p.put("labelAr", ref + " (" + rs.getString(3) + ")");
-                            p.put("maskedId", "ACCT-****-" + ref.toUpperCase(Locale.ROOT));
-                            p.put("division", rs.getString(3));
-                            p.put("branchId", rs.getObject(4).toString().equals(seedInfo.path("branchBId").asText()) ? "BRANCH-B" : "BRANCH-A");
-                            p.put("bookedPiastres", pos.booked());
-                            p.put("availablePiastres", pos.available());
-                            p.put("reservedPiastres", pos.reserved());
-                            p.put("asOfUtc", pos.asOf());
-                            p.put("businessDate", now.businessDate().toString());
-                            p.put("version", pos.version());
-                            String uiAlias = switch (ref) {
-                                case "hh-01-conv" -> "acct-emp-01";
-                                case "hh-01-isl" -> "acct-emp-isl-01";
-                                case "corp-01-conv" -> "acct-corp-01";
-                                default -> null;
-                            };
-                            if (uiAlias != null) {
-                                ObjectNode ap = positions.putObject(uiAlias);
-                                ap.setAll(p);
-                                ap.put("accountId", uiAlias);
-                            }
-
-                            Statement st = payments.getAccountEntries(rctx, ref, 0, null, 20);
-                            for (Entry e : st.entries()) {
-                                ObjectNode en = entries.addObject()
-                                        .put("entryId", e.postingId() + "-" + e.entryId())
-                                        .put("postingId", e.postingId())
-                                        .put("accountId", ref)
-                                        .put("side", e.side())
-                                        .put("amountPiastres", e.amount().piastres())
-                                        .put("businessDate", e.businessDate())
-                                        .put("timestampUtc", now.currentInstant().toString())
-                                        .put("descriptionEn", "Ledger posting " + e.postingId())
-                                        .put("descriptionAr", "قيد محاسبي " + e.postingId());
-                                if (uiAlias != null) {
-                                    ObjectNode aen = entries.addObject();
-                                    aen.setAll(en);
-                                    aen.put("accountId", uiAlias);
-                                }
-                            }
-                        } catch (PaymentException | AccessDeniedException ignored) {}
+            callerRoles = loadActivePersonRoles(conn, actor);
+            canSeeTills = hasAnyRole(callerRoles, TILL_VIEW_ROLES);
+            canSeePayroll = hasAnyRole(callerRoles, PAYROLL_VIEW_ROLES);
+            canSeeStaffOps = hasAnyRole(callerRoles, STAFF_OVERSIGHT_ROLES);
+            canSeeAtm = canSeeTills || callerRoles.contains("INDIVIDUAL_CUSTOMER");
+            if (canSeeStaffOps) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT id, reference, book, branch
+                        FROM accounts.account
+                        WHERE run = ? AND status = 'ACTIVE'
+                        ORDER BY CASE WHEN reference LIKE 'r1-%' THEN 1 ELSE 0 END, reference
+                        LIMIT 50
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            candidateAccounts.add(new BffAccountRow(
+                                    (UUID) rs.getObject(1), rs.getString(2), rs.getString(3), (UUID) rs.getObject(4)));
+                        }
+                    }
+                }
+            } else if (actor.personId() != null) {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        SELECT DISTINCT a.id, a.reference, a.book, a.branch
+                        FROM accounts.account a
+                        WHERE a.run = ? AND a.status = 'ACTIVE'
+                          AND (
+                            EXISTS (
+                              SELECT 1 FROM accounts.party_link pl
+                              WHERE pl.run = a.run AND pl.account = a.id AND pl.person = ? AND pl.until IS NULL
+                            )
+                            OR EXISTS (
+                              SELECT 1 FROM organization.mandate m
+                              WHERE m.run = a.run AND m.account = a.id AND m.person = ? AND m.revoked IS NULL
+                            )
+                            OR EXISTS (
+                              SELECT 1 FROM accounts.party_link pl
+                              JOIN organization.role_grant g
+                                ON g.run = pl.run AND g.scope_kind = 'COMPANY' AND g.object_ref = pl.company
+                               AND g.person = ? AND g.revoked IS NULL AND g.effect = 'ALLOW'
+                              WHERE pl.run = a.run AND pl.account = a.id AND pl.company IS NOT NULL AND pl.until IS NULL
+                            )
+                            OR EXISTS (
+                              SELECT 1 FROM organization.role_grant g
+                              WHERE g.run = a.run AND g.scope_kind = 'ACCOUNT' AND g.object_ref = a.id
+                                AND g.person = ? AND g.revoked IS NULL AND g.effect = 'ALLOW'
+                            )
+                          )
+                        ORDER BY a.reference
+                        LIMIT 50
+                        """)) {
+                    ps.setObject(1, actor.runId());
+                    ps.setObject(2, actor.personId());
+                    ps.setObject(3, actor.personId());
+                    ps.setObject(4, actor.personId());
+                    ps.setObject(5, actor.personId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            candidateAccounts.add(new BffAccountRow(
+                                    (UUID) rs.getObject(1), rs.getString(2), rs.getString(3), (UUID) rs.getObject(4)));
+                        }
                     }
                 }
             }
+        }
+
+        // Release the initial connection before calling PaymentService so each thread uses at most one pooled DB connection at a time.
+        for (BffAccountRow row : candidateAccounts) {
+            String ref = row.ref();
+            try {
+                Position pos = payments.getAccountPosition(rctx, ref);
+                ObjectNode p = positions.putObject(ref);
+                p.put("accountId", ref);
+                p.put("uuid", row.id().toString());
+                p.put("labelEn", ref + " (" + row.book() + ")");
+                p.put("labelAr", ref + " (" + row.book() + ")");
+                p.put("maskedId", "ACCT-****-" + ref.toUpperCase(Locale.ROOT));
+                p.put("division", row.book());
+                p.put("branchId", row.branch().toString().equals(seedInfo.path("branchBId").asText()) ? "BRANCH-B" : "BRANCH-A");
+                p.put("bookedPiastres", pos.booked());
+                p.put("availablePiastres", pos.available());
+                p.put("reservedPiastres", pos.reserved());
+                p.put("asOfUtc", pos.asOf());
+                p.put("businessDate", now.businessDate().toString());
+                p.put("version", pos.version());
+                String uiAlias = switch (ref) {
+                    case "hh-01-conv" -> "acct-emp-01";
+                    case "hh-01-isl" -> "acct-emp-isl-01";
+                    case "corp-01-conv" -> "acct-corp-01";
+                    default -> null;
+                };
+                if (uiAlias != null) {
+                    ObjectNode ap = positions.putObject(uiAlias);
+                    ap.setAll(p);
+                    ap.put("accountId", uiAlias);
+                }
+
+                Statement st = payments.getAccountEntries(rctx, ref, 0, null, 20);
+                for (Entry e : st.entries()) {
+                    ObjectNode en = entries.addObject()
+                            .put("entryId", e.postingId() + "-" + e.entryId())
+                            .put("postingId", e.postingId())
+                            .put("accountId", ref)
+                            .put("side", e.side())
+                            .put("amountPiastres", e.amount().piastres())
+                            .put("businessDate", e.businessDate())
+                            .put("timestampUtc", now.currentInstant().toString())
+                            .put("descriptionEn", "Ledger posting " + e.postingId())
+                            .put("descriptionAr", "قيد محاسبي " + e.postingId());
+                    if (uiAlias != null) {
+                        ObjectNode aen = entries.addObject();
+                        aen.setAll(en);
+                        aen.put("accountId", uiAlias);
+                    }
+                }
+            } catch (PaymentException | AccessDeniedException ignored) {}
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement("SELECT id, code, kind, branch, balance FROM payments.cash_unit WHERE run = ? ORDER BY code")) {
                 ps.setObject(1, actor.runId());
                 try (ResultSet rs = ps.executeQuery()) {

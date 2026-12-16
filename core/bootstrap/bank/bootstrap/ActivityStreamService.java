@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 
 /**
@@ -33,13 +34,29 @@ import javax.sql.DataSource;
  */
 public final class ActivityStreamService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final long HEAD_CACHE_WINDOW_NS = 75_000_000L;
 
     public record ScopedEvent(long cursor, String eventType, String eventId, String payloadJson) {}
+
+    /** Batch of authorized SSE events paired with the highest outbox sequence scanned and current stream head. */
+    public record PollBatch(long nextCursor, long headSeq, List<ScopedEvent> events) {}
+
+    private record CachedHead(long seq, long checkedAtNs) {}
+
+    private record RawOutboxRow(
+            long seq,
+            UUID eventId,
+            UUID aggregateId,
+            String kind,
+            long version,
+            String payloadText,
+            Instant occurred) {}
 
     private final DataSource dataSource;
     private final AccessService access;
     private final PaymentService payments;
     private final ClockService clock;
+    private final ConcurrentHashMap<UUID, CachedHead> headCache = new ConcurrentHashMap<>();
 
     public ActivityStreamService(
             DataSource dataSource,
@@ -52,14 +69,56 @@ public final class ActivityStreamService {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
+    public long latestSeqCached(Connection conn, UUID runId) throws SQLException {
+        long now = System.nanoTime();
+        CachedHead cached = headCache.get(runId);
+        if (cached != null && (now - cached.checkedAtNs()) < HEAD_CACHE_WINDOW_NS) {
+            return cached.seq();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(MAX(seq), 0) FROM integration.outbox WHERE run = ?")) {
+            ps.setObject(1, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                long seq = rs.next() ? rs.getLong(1) : 0L;
+                headCache.put(runId, new CachedHead(seq, now));
+                return seq;
+            }
+        }
+    }
+
+    /** Invalidate per-run cached outbox head right after a local write commits so SSE wakes immediately. */
+    public void invalidateHead(UUID runId) {
+        if (runId != null) headCache.remove(runId);
+    }
+
     public List<ScopedEvent> pollAuthorized(
             SessionStore.AuthenticatedActor principal,
             long afterSeq,
             int limit,
             UUID correlationId) throws SQLException {
-        List<ScopedEvent> out = new ArrayList<>();
+        return pollAuthorizedWithCursor(principal, afterSeq, limit, correlationId).events();
+    }
+
+    /**
+     * Scans outbox rows after {@code afterSeq}, advancing {@code nextCursor} across filtered rows
+     * so streams never stall behind other customers' activity, and releasing the read connection
+     * before per-event authorization calls.
+     */
+    public PollBatch pollAuthorizedWithCursor(
+            SessionStore.AuthenticatedActor principal,
+            long afterSeq,
+            int limit,
+            UUID correlationId) throws SQLException {
+        long head;
+        Instant asOf;
+        long maxSeq = afterSeq;
+        List<RawOutboxRow> rows = new ArrayList<>();
         try (Connection conn = dataSource.getConnection()) {
-            Instant asOf = clock.current(conn, principal.runId()).currentInstant();
+            head = latestSeqCached(conn, principal.runId());
+            if (head <= afterSeq) {
+                return new PollBatch(afterSeq, head, List.of());
+            }
+            asOf = clock.current(conn, principal.runId()).currentInstant();
             String sql = """
                     SELECT seq, id, aggregate, kind, aggregate_version, payload::text, occurred
                     FROM integration.outbox
@@ -74,34 +133,39 @@ public final class ActivityStreamService {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         long seq = rs.getLong(1);
-                        UUID eventId = (UUID) rs.getObject(2);
-                        UUID aggregateId = (UUID) rs.getObject(3);
-                        String kind = rs.getString(4);
-                        long version = rs.getLong(5);
-                        String payloadText = rs.getString(6);
-                        Instant occurred = rs.getTimestamp(7).toInstant();
-                        projectRow(conn, principal, asOf, correlationId,
-                                seq, eventId, aggregateId, kind, version, payloadText, occurred, out);
+                        maxSeq = Math.max(maxSeq, seq);
+                        rows.add(new RawOutboxRow(
+                                seq,
+                                (UUID) rs.getObject(2),
+                                (UUID) rs.getObject(3),
+                                rs.getString(4),
+                                rs.getLong(5),
+                                rs.getString(6),
+                                rs.getTimestamp(7).toInstant()));
                     }
                 }
             }
         }
-        return out;
+        List<ScopedEvent> out = new ArrayList<>();
+        for (RawOutboxRow row : rows) {
+            projectRow(principal, asOf, correlationId, row, out);
+        }
+        return new PollBatch(maxSeq, head, out);
     }
 
     private void projectRow(
-            Connection conn,
             SessionStore.AuthenticatedActor principal,
             Instant asOf,
             UUID correlationId,
-            long seq,
-            UUID outboxEventId,
-            UUID aggregateId,
-            String kind,
-            long version,
-            String payloadText,
-            Instant occurred,
+            RawOutboxRow row,
             List<ScopedEvent> out) {
+        long seq = row.seq();
+        UUID outboxEventId = row.eventId();
+        UUID aggregateId = row.aggregateId();
+        String kind = row.kind();
+        long version = row.version();
+        String payloadText = row.payloadText();
+        Instant occurred = row.occurred();
         try {
             JsonNode raw = MAPPER.readTree(payloadText);
             if ("payment.posted.v1".equals(kind)) {
@@ -156,11 +220,11 @@ public final class ActivityStreamService {
                     out.add(new ScopedEvent(seq, kind, outboxEventId.toString(), safe.toString()));
                 }
             } else if ("period.closing.v1".equals(kind) || "period.sealed.v1".equals(kind)) {
-                if (canViewPeriod(conn, principal, aggregateId, asOf, correlationId)) {
+                if (canViewPeriod(principal, aggregateId, asOf, correlationId)) {
                     out.add(new ScopedEvent(seq, kind, outboxEventId.toString(), payloadText));
                 }
             } else if ("cash.count.recorded.v1".equals(kind) || "cash.count.reviewed.v1".equals(kind)) {
-                if (canViewCashCount(conn, principal, raw, asOf, correlationId)) {
+                if (canViewCashCount(principal, raw, asOf)) {
                     // Review notes are never in outbox payload; still emit only safe metadata.
                     ObjectNode safe = MAPPER.createObjectNode()
                             .put("eventId", outboxEventId.toString())
@@ -182,23 +246,24 @@ public final class ActivityStreamService {
     }
 
     private boolean canViewPeriod(
-            Connection conn, SessionStore.AuthenticatedActor principal, UUID periodId,
+            SessionStore.AuthenticatedActor principal, UUID periodId,
             Instant asOf, UUID correlationId) {
-        for (String action : List.of(CloseOrchestrator.ACTION_VIEW_PERIOD, CloseOrchestrator.ACTION_CLOSE_PERIOD)) {
-            try {
-                access.authorize(conn, AccessRequest.of(
-                        principal.runId(), principal.actorId(),
-                        action, CloseOrchestrator.PURPOSE_FINANCE_CLOSE, principal.policy(),
-                        "PERIOD", periodId, null, null, null, asOf, correlationId, false));
-                return true;
-            } catch (AccessDeniedException | SQLException ignored) {}
-        }
+        try (Connection conn = dataSource.getConnection()) {
+            for (String action : List.of(CloseOrchestrator.ACTION_VIEW_PERIOD, CloseOrchestrator.ACTION_CLOSE_PERIOD)) {
+                try {
+                    access.authorize(conn, AccessRequest.of(
+                            principal.runId(), principal.actorId(),
+                            action, CloseOrchestrator.PURPOSE_FINANCE_CLOSE, principal.policy(),
+                            "PERIOD", periodId, null, null, null, asOf, correlationId, false));
+                    return true;
+                } catch (AccessDeniedException ignored) {}
+            }
+        } catch (SQLException ignored) {}
         return false;
     }
 
     private boolean canViewCashCount(
-            Connection conn, SessionStore.AuthenticatedActor principal, JsonNode raw,
-            Instant asOf, UUID correlationId) {
+            SessionStore.AuthenticatedActor principal, JsonNode raw, Instant asOf) {
         String unitIdText = raw.path("cashUnitId").asText("");
         if (unitIdText.isBlank()) return false;
         try {

@@ -1,0 +1,11 @@
+{
+  "profileName": "medium",
+  "source": "SCALE.md",
+  "branches": 50,
+  "customers": 500000,
+  "employees": 2000,
+  "concurrentSessions": 2000,
+  "commandsPerSecond": 250,
+  "activeKeycloakCustomers": 1900,
+  "activeKeycloakTellers": 100
+}

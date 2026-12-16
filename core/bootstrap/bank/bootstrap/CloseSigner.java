@@ -70,6 +70,15 @@ public final class CloseSigner {
         return new CloseSigner(DEFAULT_SIGNER_ID, DEFAULT_KEY_ID, kp.getPrivate(), kp.getPublic());
     }
 
+    public static void main(String[] args) throws Exception {
+        if (args.length < 2 || !"init".equals(args[0])) {
+            System.err.println("Usage: CloseSigner init <keyDir>");
+            System.exit(2);
+        }
+        CloseSigner signer = loadOrCreate(Path.of(args[1]));
+        System.out.println("CLOSE_SIGNER_READY signerId=" + signer.signerId() + " keyId=" + signer.keyId());
+    }
+
     public String signerId() { return signerId; }
     public String keyId() { return keyId; }
     public PublicKey publicKey() { return publicKey; }

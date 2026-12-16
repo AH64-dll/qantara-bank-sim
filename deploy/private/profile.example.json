@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "qantara.deploy.v1",
+  "profile": "private",
+  "environmentLabel": "SIM-CAIRO-01",
+  "policy": "ORG-1",
+  "chart": "EGP-1",
+  "calendar": "Africa/Cairo",
+  "adapters": {
+    "payment": "simulated",
+    "message": "simulated",
+    "externalUrlForbidden": true
+  },
+  "imageDigests": {
+    "postgres": "docker.io/library/postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2",
+    "keycloak": "quay.io/keycloak/keycloak@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007",
+    "bankServer": "localhost/qantara-bank-server:r1"
+  },
+  "database": {
+    "walLevel": "replica",
+    "walArchiving": true,
+    "synchronousCommit": "on",
+    "maxConnections": 300
+  },
+  "pool": {
+    "maxSize": 48,
+    "minIdle": 4,
+    "borrowTimeoutMs": 5000,
+    "statementTimeoutMs": 30000
+  },
+  "writer": {
+    "singleWriterFencing": true,
+    "leaseTtlSeconds": 30
+  },
+  "recoveryObjectives": {
+    "rpoLostCommittedTx": 0,
+    "rtoSecondsMax": 60
+  },
+  "scaleTarget": {
+    "profileName": "small",
+    "branches": 5,
+    "customers": 10000,
+    "employees": 200,
+    "concurrentSessions": 100,
+    "commandsPerSecond": 25
+  },
+  "governance": {
+    "owner": "platform-sim-operator",
+    "budgetUsdMax": 0,
+    "expiresUtc": "2027-01-01T00:00:00Z",
+    "cleanupProcedure": "deploy/private/bank-ops <name> destroy egsim_r1_<name>",
+    "publicAccessApproved": false
+  }
+}

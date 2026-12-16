@@ -1,0 +1,11 @@
+{
+  "profileName": "smoke",
+  "source": "SCALE.md",
+  "branches": 1,
+  "customers": 100,
+  "employees": 10,
+  "concurrentSessions": 10,
+  "commandsPerSecond": 2,
+  "activeKeycloakCustomers": 10,
+  "activeKeycloakTellers": 1
+}
